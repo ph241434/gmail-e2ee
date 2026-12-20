@@ -72,17 +72,28 @@ function visibleSpaceBelow(element: HTMLElement): number {
   return bottom - top;
 }
 
+function setFrameHeight(iframe: HTMLIFrameElement, height: number): void {
+  // Every change resizes the frame's own page, so unchanged values are never rewritten.
+  const value = `${height}px`;
+  if (iframe.style.height !== value) iframe.style.height = value;
+}
+
 function applyFrameHeight(frame: MountedFrame): void {
   const full = Math.min(MAX_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, Math.ceil(frame.contentHeight)));
-  if (!frame.compose) {
-    frame.iframe.style.height = `${full}px`;
+  const wrapper = frame.iframe.parentElement;
+  if (!frame.compose || !wrapper) {
+    setFrameHeight(frame.iframe, full);
     return;
   }
-  // Measure with the frame at full height, so an ancestor that simply grows with its
-  // content does not count as a limit. Both writes happen before the browser paints.
-  frame.iframe.style.height = `${full}px`;
+  // Measure as if the panel were at full height, so an ancestor that simply grows with
+  // its content does not count as a limit. The wrapper stands in for that height: the
+  // frame itself is never resized just to measure, because each resize reflows the
+  // frame's page, which reports a new height, which would start another measurement.
+  const reserved = full + (wrapper.offsetHeight - frame.iframe.offsetHeight);
+  wrapper.style.minHeight = `${reserved}px`;
   const visible = Math.floor(visibleSpaceBelow(frame.iframe)) - 8;
-  frame.iframe.style.height = `${Math.min(full, Math.max(MIN_COMPOSE_FRAME_HEIGHT, visible))}px`;
+  wrapper.style.minHeight = "";
+  setFrameHeight(frame.iframe, Math.min(full, Math.max(MIN_COMPOSE_FRAME_HEIGHT, visible)));
 }
 
 /** Replaces an armored block with a reader frame. */

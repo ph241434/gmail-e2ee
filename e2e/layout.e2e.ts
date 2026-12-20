@@ -23,6 +23,19 @@ function iframeBox(page: Page, kind: "compose" | "viewer") {
 test("the compose panel fits Gmail's message area and its buttons stay visible", async ({ context, extensionId }) => {
   await createIdentity(context, extensionId, "Pavel Test", OWN);
   const mail = await openMail(context, OWN, [OWN]);
+  // Record every height the panel is given, including ones replaced before the next paint.
+  await mail.evaluate(() => {
+    const heights: number[] = [];
+    (window as unknown as { panelHeights: number[] }).panelHeights = heights;
+    const read = (style: string | null) => Number(/height:\s*(\d+)px/.exec(style ?? "")?.[1] ?? Number.NaN);
+    new MutationObserver((records) => {
+      for (const record of records) {
+        const target = record.target as Element;
+        if (!target.matches('[data-gmail-e2ee="compose"] iframe')) continue;
+        heights.push(read(record.oldValue), read(target.getAttribute("style")));
+      }
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+  });
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(mail);
   await frame.locator("#compose-text").fill(LONG_TEXT);
@@ -32,6 +45,11 @@ test("the compose panel fits Gmail's message area and its buttons stay visible",
     const box = await iframeBox(mail, "compose");
     return box.bottom <= box.areaBottom;
   }).toBe(true);
+  // ...and is never set taller than that, even for a moment. Each such resize reflows the
+  // panel's page, and in real Gmail that fed a loop that made the panel jump for seconds.
+  const settled = (await iframeBox(mail, "compose")).height;
+  const heights = await mail.evaluate(() => (window as unknown as { panelHeights: number[] }).panelHeights);
+  expect(heights.filter((height) => height > settled + 1)).toEqual([]);
   expect((await iframeBox(mail, "compose")).height).toBeGreaterThanOrEqual(200);
   // ...and inside the panel the buttons are within view, though the text is long.
   for (const id of ["#compose-encrypt", "#compose-cancel"]) {

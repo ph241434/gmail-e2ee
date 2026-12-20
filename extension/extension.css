@@ -23,3 +23,5 @@
 /* When Gmail gives the panel less room than it needs, the panel scrolls and the buttons stay in view. */
 .compose-form .button-row { position: sticky; bottom: 0; margin-top: 10px; padding: 8px 0 2px; background: #fff; }
 .compose-form textarea { min-height: 120px; }
+/* The compose panel may scroll; reserving the scrollbar space keeps its text from reflowing, and its height from changing, when the scrollbar comes and goes. */
+html:has(> body.compose-frame) { scrollbar-gutter: stable; }
