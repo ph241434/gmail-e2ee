@@ -14,12 +14,25 @@ import {
 } from "./gmailDom";
 
 const EXTENSION_ORIGIN = new URL(chrome.runtime.getURL("")).origin;
+
+/**
+ * False once the extension has been reloaded or updated under this page. Chrome then
+ * cuts this script off from the extension but leaves it running, so the buttons it
+ * placed stay on screen without being able to open anything.
+ */
+function extensionAvailable(): boolean {
+  try {
+    return Boolean(chrome.runtime?.id);
+  } catch {
+    return false;
+  }
+}
 const MIN_FRAME_HEIGHT = 60;
 const MAX_FRAME_HEIGHT = 4_000;
 const ACCENT = "#176b87";
 
 /** A compose panel shorter than this scrolls inside itself rather than shrinking further. */
-const MIN_COMPOSE_FRAME_HEIGHT = 220;
+const MIN_COMPOSE_FRAME_HEIGHT = 140;
 
 interface MountedFrame {
   iframe: HTMLIFrameElement;
@@ -63,13 +76,21 @@ function createButton(label: string): HTMLButtonElement {
  * fixed height and clips the message area, so a panel taller than that space would hide
  * its own buttons.
  */
-function visibleSpaceBelow(element: HTMLElement): number {
-  const top = element.getBoundingClientRect().top;
+function visibleSpaceBelow(iframe: HTMLIFrameElement, wrapper: HTMLElement): number {
+  const top = iframe.getBoundingClientRect().top;
   let bottom = window.innerHeight;
-  for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+  // Start above our own wrapper: it clips too (for its rounded corners), but it is sized
+  // by the frame, so counting it would always cut the frame a few pixels short.
+  for (let node = wrapper.parentElement; node && node !== document.body; node = node.parentElement) {
     if (getComputedStyle(node).overflowY !== "visible") bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
   }
   return bottom - top;
+}
+
+/** The wrapper's own border and margin below the frame, which must fit in the visible space too. */
+function spaceBelowFrame(iframe: HTMLIFrameElement, wrapper: HTMLElement): number {
+  return wrapper.getBoundingClientRect().bottom - iframe.getBoundingClientRect().bottom +
+    (Number.parseFloat(getComputedStyle(wrapper).marginBottom) || 0);
 }
 
 function setFrameHeight(iframe: HTMLIFrameElement, height: number): void {
@@ -89,9 +110,11 @@ function applyFrameHeight(frame: MountedFrame): void {
   // its content does not count as a limit. The wrapper stands in for that height: the
   // frame itself is never resized just to measure, because each resize reflows the
   // frame's page, which reports a new height, which would start another measurement.
+  // Measured first, while the wrapper still has its natural size.
+  const below = spaceBelowFrame(frame.iframe, wrapper);
   const reserved = full + (wrapper.offsetHeight - frame.iframe.offsetHeight);
   wrapper.style.minHeight = `${reserved}px`;
-  const visible = Math.floor(visibleSpaceBelow(frame.iframe)) - 8;
+  const visible = Math.floor(visibleSpaceBelow(frame.iframe, wrapper) - below);
   wrapper.style.minHeight = "";
   setFrameHeight(frame.iframe, Math.min(full, Math.max(MIN_COMPOSE_FRAME_HEIGHT, visible)));
 }
@@ -132,7 +155,14 @@ function mountComposeToolbar(box: HTMLElement): void {
   // opaque row keeps the button above that hint instead of underneath it.
   toolbar.style.cssText = "position:relative;z-index:2;margin:0;padding:6px 0;background:#fff;";
   const button = createButton("Encrypt with Gmail E2EE");
-  button.addEventListener("click", () => openComposeFrame(box, toolbar));
+  button.addEventListener("click", () => {
+    if (!extensionAvailable()) {
+      button.textContent = "Gmail E2EE was updated: reload Gmail to use it";
+      button.disabled = true;
+      return;
+    }
+    openComposeFrame(box, toolbar);
+  });
   toolbar.append(button);
   box.insertAdjacentElement("beforebegin", toolbar);
 }
@@ -220,12 +250,18 @@ function scan(): void {
 
 // Gmail builds its pages as the user moves around, so the page is rescanned after changes.
 let scanTimer: number | undefined;
-new MutationObserver(() => {
+const pageObserver = new MutationObserver(() => {
   if (scanTimer !== undefined) return;
   scanTimer = window.setTimeout(() => {
     scanTimer = undefined;
+    // A script cut off by an extension update stops here; the new version runs after a reload.
+    if (!extensionAvailable()) {
+      pageObserver.disconnect();
+      return;
+    }
     scan();
   }, 400);
-}).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+});
+pageObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
 
 scan();
