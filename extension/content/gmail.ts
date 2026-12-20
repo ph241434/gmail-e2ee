@@ -62,6 +62,26 @@ function createWrapper(kind: string): HTMLDivElement {
   return wrapper;
 }
 
+const UPDATED_MESSAGE = "Gmail E2EE was updated. Reload this page to keep using it.";
+
+/**
+ * Tells the user why the extension stopped working on this page. Without it, panels and
+ * buttons simply stop appearing after an update, with no hint that a reload fixes it.
+ */
+function showUpdatedNotice(): void {
+  for (const button of document.querySelectorAll<HTMLButtonElement>(`[${MARKER_ATTRIBUTE}="toolbar"] button`)) {
+    button.textContent = UPDATED_MESSAGE;
+    button.disabled = true;
+  }
+  if (document.querySelector(`[${MARKER_ATTRIBUTE}="updated-notice"]`)) return;
+  const notice = document.createElement("div");
+  notice.setAttribute(MARKER_ATTRIBUTE, "updated-notice");
+  notice.setAttribute("role", "status");
+  notice.textContent = UPDATED_MESSAGE;
+  notice.style.cssText = `position:fixed;left:16px;bottom:16px;z-index:2147483647;max-width:360px;padding:10px 14px;border:1px solid #c9d5de;border-left:4px solid ${ACCENT};border-radius:6px;background:#fff;color:#232a30;font:500 13px/1.4 system-ui,sans-serif;box-shadow:0 2px 8px rgb(0 0 0 / 0.2);`;
+  document.body.append(notice);
+}
+
 function createButton(label: string): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
@@ -157,8 +177,7 @@ function mountComposeToolbar(box: HTMLElement): void {
   const button = createButton("Encrypt with Gmail E2EE");
   button.addEventListener("click", () => {
     if (!extensionAvailable()) {
-      button.textContent = "Gmail E2EE was updated: reload Gmail to use it";
-      button.disabled = true;
+      showUpdatedNotice();
       return;
     }
     openComposeFrame(box, toolbar);
@@ -257,6 +276,7 @@ const pageObserver = new MutationObserver(() => {
     // A script cut off by an extension update stops here; the new version runs after a reload.
     if (!extensionAvailable()) {
       pageObserver.disconnect();
+      showUpdatedNotice();
       return;
     }
     scan();
