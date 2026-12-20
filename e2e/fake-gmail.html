@@ -8,6 +8,10 @@
       .adn { border-top: 1px solid #ccc; padding: 10px 0; }
       .compose { border: 1px solid #999; margin-top: 30px; padding: 10px; width: 620px; }
       .editable { min-height: 85px; border: 1px solid #ddd; padding: 6px; }
+      /* Like Gmail: the message area has a fixed height and clips what does not fit. */
+      .message-area { position: relative; height: 260px; overflow-y: auto; }
+      /* Like Gmail's "Help me write" hint: laid over the top of the message area. */
+      .write-hint { position: absolute; top: 6px; left: 8px; z-index: 1; color: #888; pointer-events: none; }
     </style>
   </head>
   <body>
@@ -31,8 +35,11 @@
         <!-- Older Gmail layouts keep recipients in form fields instead of chips. -->
         <textarea name="cc" hidden></textarea>
         <input name="subjectbox" placeholder="Subject" value="Lunch on Friday">
-        <div id="body" class="Am Al editable" contenteditable="true" role="textbox" aria-label="Message Body"
-          aria-multiline="true" g_editable="true"></div>
+        <div class="message-area">
+          <div class="write-hint">Press / for Help me write</div>
+          <div id="body" class="Am Al editable" contenteditable="true" role="textbox" aria-label="Message Body"
+            aria-multiline="true" g_editable="true"></div>
+        </div>
         <button id="send" type="button">Send</button>
       </form>
     </div>

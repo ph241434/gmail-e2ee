@@ -18,10 +18,15 @@ const MIN_FRAME_HEIGHT = 60;
 const MAX_FRAME_HEIGHT = 4_000;
 const ACCENT = "#176b87";
 
+/** A compose panel shorter than this scrolls inside itself rather than shrinking further. */
+const MIN_COMPOSE_FRAME_HEIGHT = 220;
+
 interface MountedFrame {
   iframe: HTMLIFrameElement;
   /** What to send once the frame says it is ready. */
   input: PageToFrameMessage;
+  /** The frame's content height, as it last reported it. */
+  contentHeight: number;
   /** Compose frames only: the Gmail editor being replaced, and how to close the frame. */
   compose?: { box: HTMLElement; close: () => void };
 }
@@ -52,6 +57,34 @@ function createButton(label: string): HTMLButtonElement {
   return button;
 }
 
+/**
+ * How far below the frame's top edge is actually visible: the nearest bottom edge among
+ * the window and every ancestor that clips its content. Gmail's compose window has a
+ * fixed height and clips the message area, so a panel taller than that space would hide
+ * its own buttons.
+ */
+function visibleSpaceBelow(element: HTMLElement): number {
+  const top = element.getBoundingClientRect().top;
+  let bottom = window.innerHeight;
+  for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY !== "visible") bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
+  }
+  return bottom - top;
+}
+
+function applyFrameHeight(frame: MountedFrame): void {
+  const full = Math.min(MAX_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, Math.ceil(frame.contentHeight)));
+  if (!frame.compose) {
+    frame.iframe.style.height = `${full}px`;
+    return;
+  }
+  // Measure with the frame at full height, so an ancestor that simply grows with its
+  // content does not count as a limit. Both writes happen before the browser paints.
+  frame.iframe.style.height = `${full}px`;
+  const visible = Math.floor(visibleSpaceBelow(frame.iframe)) - 8;
+  frame.iframe.style.height = `${Math.min(full, Math.max(MIN_COMPOSE_FRAME_HEIGHT, visible))}px`;
+}
+
 /** Replaces an armored block with a reader frame. */
 function mountViewer(block: ArmoredBlock): void {
   block.element.setAttribute(MARKER_ATTRIBUTE, "source");
@@ -74,6 +107,7 @@ function mountViewer(block: ArmoredBlock): void {
   block.element.insertAdjacentElement("afterend", wrapper);
   frames.set(frameId, {
     iframe,
+    contentHeight: MIN_FRAME_HEIGHT,
     input: { type: "gmail-e2ee:show", frameId, armored: block.armored, claimedSender: findSenderEmail(block.element) }
   });
 }
@@ -83,7 +117,9 @@ function mountComposeToolbar(box: HTMLElement): void {
   box.setAttribute(MARKER_ATTRIBUTE, "compose-box");
   const toolbar = document.createElement("div");
   toolbar.setAttribute(MARKER_ATTRIBUTE, "toolbar");
-  toolbar.style.cssText = "margin:6px 0;";
+  // Gmail lays a "Help me write" hint over the top of the editor area. A positioned,
+  // opaque row keeps the button above that hint instead of underneath it.
+  toolbar.style.cssText = "position:relative;z-index:2;margin:0;padding:6px 0;background:#fff;";
   const button = createButton("Encrypt with Gmail E2EE");
   button.addEventListener("click", () => openComposeFrame(box, toolbar));
   toolbar.append(button);
@@ -105,7 +141,16 @@ function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
   box.style.display = "none";
   toolbar.style.display = "none";
   toolbar.insertAdjacentElement("afterend", wrapper);
+  // Resizing Gmail's compose window (or going full screen) changes the space available.
+  const observer = new ResizeObserver(() => {
+    const frame = frames.get(frameId);
+    if (frame) applyFrameHeight(frame);
+  });
+  for (let node = wrapper.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY !== "visible") observer.observe(node);
+  }
   const close = () => {
+    observer.disconnect();
     frames.delete(frameId);
     wrapper.remove();
     box.style.display = previousDisplay;
@@ -113,10 +158,15 @@ function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
   };
   frames.set(frameId, {
     iframe,
+    contentHeight: MIN_FRAME_HEIGHT,
     input: { type: "gmail-e2ee:compose", frameId, recipients: readRecipients(box) },
     compose: { box, close }
   });
 }
+
+window.addEventListener("resize", () => {
+  for (const frame of frames.values()) applyFrameHeight(frame);
+});
 
 window.addEventListener("message", (event) => {
   // Only this extension's own frames are listened to.
@@ -129,7 +179,8 @@ window.addEventListener("message", (event) => {
       frame.iframe.contentWindow?.postMessage(frame.input, EXTENSION_ORIGIN);
       break;
     case "gmail-e2ee:resize":
-      frame.iframe.style.height = `${Math.min(MAX_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, Math.ceil(message.height)))}px`;
+      frame.contentHeight = message.height;
+      applyFrameHeight(frame);
       break;
     case "gmail-e2ee:cancel":
       frame.compose?.close();

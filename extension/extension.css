@@ -18,5 +18,8 @@
 .compose-form { display: grid; margin-top: 8px; }
 .compose-form label { margin-top: 8px; }
 .compose-form input[type="text"] { width: 100%; }
-.compose-form textarea { min-height: 150px; }
+
 .compose-form .button-row button { flex: 0 1 180px; }
+/* When Gmail gives the panel less room than it needs, the panel scrolls and the buttons stay in view. */
+.compose-form .button-row { position: sticky; bottom: 0; margin-top: 10px; padding: 8px 0 2px; background: #fff; }
+.compose-form textarea { min-height: 120px; }

@@ -26,8 +26,10 @@ export function onPageMessage(handler: (message: PageToFrameMessage) => void): v
 
 /** Keeps the page informed of this frame's height, the only thing it learns about the content. */
 export function reportHeight(): void {
+  // The body's own height, not the document's scroll height: the latter never drops below
+  // the frame's current height, so the frame could grow but never shrink.
   const report = () => postToPage({
-    type: "gmail-e2ee:resize", frameId, height: document.documentElement.scrollHeight
+    type: "gmail-e2ee:resize", frameId, height: Math.ceil(document.body.getBoundingClientRect().height)
   });
   new ResizeObserver(report).observe(document.body);
   report();
