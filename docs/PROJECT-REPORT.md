@@ -1,6 +1,6 @@
 # Gmail E2EE Project Report
 
-Prepared November 14, 2026. This report describes the source on `feature/gmail-integration`, the last branch of the stack listed under [Branches and merge order](#branches-and-merge-order). It replaces the October 14 report, which described the earlier custom RSA design.
+Prepared November 14, 2026, and revised December 20, 2026 after the extension was checked by hand in the real Gmail website. This report describes the source on `feature/gmail-integration`, the last branch of the stack listed under [Branches and merge order](#branches-and-merge-order). It replaces the October 14 report, which described the earlier custom RSA design.
 
 ## Project Position
 
@@ -11,7 +11,7 @@ The project is an educational end-to-end encryption tool for Gmail, built on sta
 
 Everything runs in the browser. There is no backend, no Google API or OAuth, and no key server.
 
-The core, the key manager and the extension's lock handling are complete and tested. The Gmail integration is complete and tested against a local page that copies Gmail's markup, **but it has not been run against the real Gmail website**. That manual check is the main piece of work left.
+The core, the key manager and the extension's lock handling are complete and tested. The Gmail integration is complete, tested against a local page that copies Gmail's markup, and **checked by hand in the real Gmail website**, where the whole flow worked: write, encrypt, send, receive, decrypt, lock and unlock. That check found three layout bugs, which are fixed and covered by tests, but the fixes have not yet been rechecked in real Gmail.
 
 It is not audited and is not suitable for protecting real secrets.
 
@@ -60,7 +60,7 @@ The Gmail page is treated as untrusted: it belongs to the provider the tool prot
 | Recipients | Address lists resolved against verified contacts; all-or-nothing |
 | Signers | Current verified keys and previously verified keys accepted; unverified keys refused |
 | Extension shell | Manifest V3, key manager page, unlock popup, shared lock state, auto-lock |
-| Gmail integration | Encrypt button and compose frame; encrypted messages decrypted in place; sender mismatch warning |
+| Gmail integration | Encrypt button and compose frame (also in replies); encrypted messages decrypted in place; sender mismatch warning; panels sized to the space Gmail gives them |
 | Interoperability | Messages and keys exchanged with GnuPG in both directions |
 | CI | Typecheck, unit tests, both builds, and browser tests on every pull request |
 
@@ -71,10 +71,40 @@ The Gmail page is treated as untrusted: it belongs to the provider the tool prot
 | Typecheck | Passes |
 | Unit tests | 133 tests in 10 files pass |
 | Web page build, extension build | Pass |
-| Browser tests | 10 Playwright tests pass in Chromium with the built extension loaded |
+| Browser tests | 13 Playwright tests pass in Chromium with the built extension loaded |
+| Real Gmail, by hand | 11 checks in Chrome with a real Gmail account: all behaved correctly; three layout bugs found and since fixed (details below) |
 | GnuPG interoperability | Messages and public keys both ways, and importing a GnuPG private key, with GnuPG 2.4.7 (Windows) and 2.4.8 (Linux). Exporting a private key to GnuPG works with 2.4.7 only; see the open issue below |
 
-The browser tests use two separate browser profiles that exchange and verify keys and then write, send and read a message through `e2e/fake-gmail.html`. That page copies the Gmail markup the content script relies on, and records every window message and every change to its own compose box. The tests assert that the plaintext never appears in anything the page can see, and that page scripts cannot reach into the frames.
+The browser tests use two separate browser profiles that exchange and verify keys and then write, send and read a message through `e2e/fake-gmail.html`. That page copies the Gmail markup the content script relies on, and records every window message and every change to its own compose box. The tests assert that the plaintext never appears in anything the page can see, and that page scripts cannot reach into the frames. Since the real-Gmail check, the page also copies Gmail's fixed-height, clipping message area and the hint Gmail lays over it, so the layout bugs found there are reproduced and tested.
+
+### Real Gmail check
+
+On December 20, 2026 the built extension was loaded into Chrome and used with a real Gmail account. A test message was written to the account's own address, encrypted, sent once, and read back.
+
+| Check | Result |
+| --- | --- |
+| Encrypt button on a new message | Pass |
+| Compose panel opens in place of Gmail's editor | Pass |
+| Recipient pre-filled from the To field | Pass |
+| Unknown recipient refused, nothing inserted | Pass |
+| Only ciphertext placed in the message body (verified in the page, no plaintext anywhere in it) | Pass |
+| Received message decrypts in place, "Signed by you." | Pass |
+| Show and hide the encrypted text | Pass |
+| Sender warning | Shown, correctly: the identity's address differed from the sending Gmail account |
+| Encrypt button on a reply | Present, but overlapped by Gmail's hint (bug 2) |
+| Locking clears the decrypted text | Pass |
+| Unlocking restores it without a reload | Pass |
+
+Bugs found, all now fixed:
+
+1. **Compose buttons cut off.** The panel grew to fit its content, but Gmail's compose window has a fixed height and clips it, so "Encrypt and insert" was hidden with no way to scroll to it. The panel now sizes itself to the visible space, scrolls inside itself when that is too small, keeps its buttons pinned in view, and resizes when the compose window does.
+2. **Encrypt button under Gmail's hint in replies.** Gmail lays a "Press / for Help me write" hint over the top of the editor, on top of the button. The button row is now drawn above it.
+3. **Reader panel did not shrink.** Its reported height could grow but never drop, so after locking it kept an empty strip. It now reports its content height.
+
+Two observations that are not bugs:
+
+- **Gmail's writing assistant** offered "Tab to improve" on the inserted ciphertext. Accepting would let Gmail rewrite it and ruin the message. The README now warns about it; the extension cannot prevent it.
+- **Testing method.** The browser automation used for the check cannot act on a tab containing another extension's frames, a Chrome restriction, so steps inside the panels were done by the account owner and checked from screenshots, and steps in Gmail itself were done by the automation.
 
 Two things found during this work are worth knowing:
 
@@ -89,7 +119,9 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 ## Not Verified
 
-- **The real Gmail website.** Finding compose windows, reading recipients and inserting text rely on Gmail markup that Google can change. Reading relies only on the armored text. The README lists the manual check to do.
+- **The layout fixes in real Gmail.** They pass the browser tests against a page that copies Gmail's layout, but have not been rechecked in Gmail itself.
+- **Gmail changes.** Finding compose windows, reading recipients and inserting text rely on Gmail markup that Google can change at any time; the December 20 check shows only that it worked then.
+- **Real-Gmail scenarios not covered by that check:** a message from another person, several recipients, a message Gmail clips for length, and Gmail's other layouts (pop-out compose window, dark theme).
 - **File download and file picker flows** (backup download, restore, key export) were not driven by hand; their logic is unit-tested.
 - **Other browsers.** Only Chromium was tested.
 
@@ -97,7 +129,7 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 | Priority | Still needed | Purpose |
 | --- | --- | --- |
-| Next | Run the extension in real Gmail and adjust `extension/content/gmailDom.ts` | Confirm the integration against the real site |
+| Next | Recheck the layout fixes in real Gmail, and test with a second person | Confirm the fixes and the two-person flow on the real site |
 | Next | Toolbar icon | Chrome currently shows its default |
 | Later | PGP/MIME with protected headers | Encrypt subjects; handle attachments and HTML bodies |
 | Later | Key discovery (WKD) | Find contact keys without manual exchange |
@@ -111,6 +143,7 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 - While unlocked, the private key exists as bytes in JavaScript memory and in Chrome's session storage. A compromised browser, or another extension with broad permissions, can defeat everything here.
 - Gmail still sees sender, recipients, subject, timing and size. Recipient key IDs are visible in every message.
 - The Gmail page can cover or imitate the extension's frames, though it cannot read them.
+- Gmail's writing assistant can rewrite inserted ciphertext if the user accepts its suggestion, which ruins the message.
 - OpenPGP.js does not record who a signed message was meant for, so a recipient can re-encrypt a signed message to someone else with the signature intact.
 - Fingerprint verification is only as good as the channel used to compare fingerprints.
 - A forgotten vault passphrase cannot be recovered.

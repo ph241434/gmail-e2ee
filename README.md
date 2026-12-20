@@ -19,11 +19,10 @@ Implemented:
 - replaced contact keys are kept, so mail signed with a previously verified key can still be checked
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
-- Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page
-- 133 unit tests, plus 10 browser tests that load the built extension into Chromium
+- Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
+- 133 unit tests, plus 13 browser tests that load the built extension into Chromium
 
 Not yet implemented:
-- a check against the real Gmail website (see "What has and has not been tested" below)
 - PGP/MIME (subjects, attachments), key discovery (WKD)
 
 This is an educational end-to-end encryption proof of concept intended to eventually integrate with Gmail. It deliberately stays local: no Google APIs, OAuth flow, or key server.
@@ -150,7 +149,9 @@ It requests only the `storage` and `alarms` permissions, and runs only on `https
 
 The browser tests run the real extension code in Chromium against `e2e/fake-gmail.html`, a local page that copies the parts of Gmail's markup the content script relies on and also records everything a hostile page could observe. They cover writing, sending, reading as recipient and as sender, locking, unknown and unverified recipients, a mismatched sender, an unverified signer, several message layouts, a clipped message, and a tampered message, and they check that the plaintext never appears in anything the page can see.
 
-**The extension has not been run against the real Gmail website.** Gmail's markup is not a stable interface, so the first run in real Gmail needs a manual check that the Encrypt button appears, recipients are pre-filled, the armored text lands in the message body, and received messages are replaced by the reader. Reading depends only on the armored text itself, so it is the least likely part to need adjusting. If the recipient lookup fails, the recipients can be typed in the compose frame.
+**Real Gmail, checked by hand on December 20, 2026.** In Chrome with a real Gmail account, all of these worked: the Encrypt button on a new message and on a reply, recipients pre-filled from To, an unknown recipient refused with nothing inserted, only ciphertext placed in the message body (checked in the page), the sent message decrypting in place as "Signed by you", showing and hiding the encrypted text, and the reader clearing on lock and filling again on unlock without a reload.
+
+That check found three layout bugs, since fixed and covered by browser tests: the compose panel's buttons were cut off by Gmail's fixed-height compose window, the Encrypt button in a reply sat under Gmail's "Help me write" hint, and the reader panel did not shrink after locking. The fixes have passed the browser tests but have not yet been rechecked in real Gmail. Gmail's markup is not a stable interface, so a future Gmail change can break the integration again; everything that depends on it is in `extension/content/gmailDom.ts`.
 
 To try it:
 
@@ -160,7 +161,9 @@ npm run build:extension
 
 1. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the `dist-extension` folder. The key manager opens.
 2. Create your identity, then import and verify the public key of someone to write to. They need an OpenPGP key too, from this extension or from GnuPG, Thunderbird, Proton or similar, and they need your public key.
-3. Open Gmail and start a message to them. Select **Encrypt with Gmail E2EE**, type the message in the frame, and select **Encrypt and insert**. Send as usual.
+3. Open Gmail (reload it if it was already open) and start a message to them. Select **Encrypt with Gmail E2EE**, type the message in the frame, and select **Encrypt and insert**. Send as usual.
+   - If Gmail offers to improve the message ("Tab to improve"), press **Esc**. Letting Gmail's writing assistant rewrite the encrypted text ruins it.
+   - Create your identity with the address of the Gmail account you send from. Otherwise the reader warns that Gmail's sender and the signer differ, which is correct but noisy.
 4. An encrypted message you open in Gmail is replaced by the decrypted text and the name of who signed it.
 
 ## Threat Model
@@ -182,6 +185,7 @@ This does not hide sender and recipient addresses, timestamps, message size, rou
 - Messages are plain text. Subjects, attachments and HTML bodies are not handled yet. In Gmail, the subject line and every other header stay visible to Google.
 - The Gmail page decides where the extension's frames appear and can cover or imitate them, though it cannot read them.
 - In Gmail, only To and CC recipients are read. BCC recipients are not encrypted to.
+- Gmail's writing assistant offers to rewrite the message body, including inserted ciphertext. Accepting it corrupts the message, and the extension cannot prevent it.
 - Replies do not quote the decrypted text, and a reader already showing a message is not refreshed when a contact's verification changes.
 - The OpenPGP.js dependency must be kept up to date. Version 6.1.1, for example, fixed a signature-spoofing flaw (CVE-2025-47934).
 - Storage is tied to the browser profile and exact origin, including the port.
@@ -264,5 +268,5 @@ tests/
 
 - PGP/MIME (RFC 3156) with protected headers, so subjects and attachments are covered.
 - Key discovery through WKD.
-- Check and adjust the extension against the real Gmail website.
+- Recheck the layout fixes in real Gmail.
 - A toolbar icon, and attachments as separate encrypted files.
