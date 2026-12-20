@@ -51,6 +51,25 @@ export const test = base.extend<ExtensionFixtures>({
 
 export const expect = test.expect;
 
+/**
+ * The key manager tab. Installing the extension opens one by itself, a moment after the
+ * browser starts; opening a second one at the same time races it, and Chrome can take
+ * over the second tab's navigation. So the extension's own tab is used once it appears.
+ */
+async function keyManagerPage(context: BrowserContext, extensionId: string): Promise<Page> {
+  const url = `chrome-extension://${extensionId}/options.html`;
+  const opened = () => context.pages().find((page) => page.url() === url);
+  for (let waited = 0; !opened() && waited < 5_000; waited += 100) await new Promise((done) => setTimeout(done, 100));
+  const page = opened();
+  if (page) {
+    await page.waitForLoadState();
+    return page;
+  }
+  const fresh = await context.newPage();
+  await fresh.goto(url);
+  return fresh;
+}
+
 /** Opens the key manager and creates a saved identity, leaving it unlocked. */
 export async function createIdentity(
   context: BrowserContext,
@@ -58,8 +77,7 @@ export async function createIdentity(
   name: string,
   email: string
 ): Promise<Page> {
-  const page = await context.newPage();
-  await page.goto(`chrome-extension://${extensionId}/options.html`);
+  const page = await keyManagerPage(context, extensionId);
   await page.locator("#identity-name").fill(name);
   await page.locator("#identity-email").fill(email);
   await page.locator("#vault-passphrase").fill(PASSPHRASE);
