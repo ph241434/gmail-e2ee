@@ -20,7 +20,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 133 unit tests, plus 13 browser tests that load the built extension into Chromium
+- 133 unit tests, plus 14 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -151,7 +151,7 @@ The browser tests run the real extension code in Chromium against `e2e/fake-gmai
 
 **Real Gmail, checked by hand on December 20, 2026.** In Chrome with a real Gmail account, all of these worked: the Encrypt button on a new message and on a reply, recipients pre-filled from To, an unknown recipient refused with nothing inserted, only ciphertext placed in the message body (checked in the page), the sent message decrypting in place as "Signed by you", showing and hiding the encrypted text, and the reader clearing on lock and filling again on unlock without a reload.
 
-That check found three layout bugs, since fixed and covered by browser tests: the compose panel's buttons were cut off by Gmail's fixed-height compose window, the Encrypt button in a reply sat under Gmail's "Help me write" hint, and the reader panel did not shrink after locking. The fixes have passed the browser tests but have not yet been rechecked in real Gmail. Gmail's markup is not a stable interface, so a future Gmail change can break the integration again; everything that depends on it is in `extension/content/gmailDom.ts`.
+That check found three layout bugs, since fixed and covered by browser tests: the compose panel's buttons were cut off by Gmail's fixed-height compose window, the Encrypt button in a reply sat under Gmail's "Help me write" hint, and the reader panel did not shrink after locking. All three were rechecked in real Gmail and pass. The recheck found that the compose panel jumped briefly on first open, that it was too tall for Gmail's normal compose window, and that Gmail silently lost the extension after an extension update until the page was reloaded. These are fixed too: the first two rechecked in real Gmail, the third now shows a notice asking for a reload. Gmail's markup is not a stable interface, so a future Gmail change can break the integration again; everything that depends on it is in `extension/content/gmailDom.ts`.
 
 To try it:
 
@@ -159,7 +159,7 @@ To try it:
 npm run build:extension
 ```
 
-1. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the `dist-extension` folder. The key manager opens.
+1. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the `dist-extension` folder. The key manager opens. After any later reload or update of the extension, reload Gmail too.
 2. Create your identity, then import and verify the public key of someone to write to. They need an OpenPGP key too, from this extension or from GnuPG, Thunderbird, Proton or similar, and they need your public key.
 3. Open Gmail (reload it if it was already open) and start a message to them. Select **Encrypt with Gmail E2EE**, type the message in the frame, and select **Encrypt and insert**. Send as usual.
    - If Gmail offers to improve the message ("Tab to improve"), press **Esc**. Letting Gmail's writing assistant rewrite the encrypted text ruins it.
@@ -268,5 +268,5 @@ tests/
 
 - PGP/MIME (RFC 3156) with protected headers, so subjects and attachments are covered.
 - Key discovery through WKD.
-- Recheck the layout fixes in real Gmail.
+- Test with a second person in real Gmail.
 - A toolbar icon, and attachments as separate encrypted files.

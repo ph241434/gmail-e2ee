@@ -11,7 +11,7 @@ The project is an educational end-to-end encryption tool for Gmail, built on sta
 
 Everything runs in the browser. There is no backend, no Google API or OAuth, and no key server.
 
-The core, the key manager and the extension's lock handling are complete and tested. The Gmail integration is complete, tested against a local page that copies Gmail's markup, and **checked by hand in the real Gmail website**, where the whole flow worked: write, encrypt, send, receive, decrypt, lock and unlock. That check found three layout bugs, which are fixed and covered by tests, but the fixes have not yet been rechecked in real Gmail.
+The core, the key manager and the extension's lock handling are complete and tested. The Gmail integration is complete, tested against a local page that copies Gmail's markup, and **checked by hand in the real Gmail website**, where the whole flow worked: write, encrypt, send, receive, decrypt, lock and unlock. That check found three layout bugs. They were fixed, the fixes were rechecked in real Gmail the same day, and the recheck turned up three more problems, which are also fixed and rechecked (details under [Real Gmail check](#real-gmail-check)).
 
 It is not audited and is not suitable for protecting real secrets.
 
@@ -71,8 +71,8 @@ The Gmail page is treated as untrusted: it belongs to the provider the tool prot
 | Typecheck | Passes |
 | Unit tests | 133 tests in 10 files pass |
 | Web page build, extension build | Pass |
-| Browser tests | 13 Playwright tests pass in Chromium with the built extension loaded |
-| Real Gmail, by hand | 11 checks in Chrome with a real Gmail account: all behaved correctly; three layout bugs found and since fixed (details below) |
+| Browser tests | 14 Playwright tests pass in Chromium with the built extension loaded; the whole suite passed 3 runs in a row after a test race was fixed |
+| Real Gmail, by hand | 11 checks in Chrome with a real Gmail account, then a recheck of every fix: all pass (details below) |
 | GnuPG interoperability | Messages and public keys both ways, and importing a GnuPG private key, with GnuPG 2.4.7 (Windows) and 2.4.8 (Linux). Exporting a private key to GnuPG works with 2.4.7 only; see the open issue below |
 
 The browser tests use two separate browser profiles that exchange and verify keys and then write, send and read a message through `e2e/fake-gmail.html`. That page copies the Gmail markup the content script relies on, and records every window message and every change to its own compose box. The tests assert that the plaintext never appears in anything the page can see, and that page scripts cannot reach into the frames. Since the real-Gmail check, the page also copies Gmail's fixed-height, clipping message area and the hint Gmail lays over it, so the layout bugs found there are reproduced and tested.
@@ -101,6 +101,24 @@ Bugs found, all now fixed:
 2. **Encrypt button under Gmail's hint in replies.** Gmail lays a "Press / for Help me write" hint over the top of the editor, on top of the button. The button row is now drawn above it.
 3. **Reader panel did not shrink.** Its reported height could grow but never drop, so after locking it kept an empty strip. It now reports its content height.
 
+### Recheck of the fixes
+
+The rebuilt extension was loaded into the same Chrome and the fixes were checked again in real Gmail:
+
+| Check | Result |
+| --- | --- |
+| Compose buttons visible in a reply and in a new message window | Pass |
+| Encrypt button in a reply clear of Gmail's hint | Pass |
+| Reader panel shrinks after locking | Pass |
+
+The recheck found three more problems, all fixed and then checked again in real Gmail:
+
+4. **The compose panel jumped for about two seconds on its first open.** Measuring the available space briefly resized the panel, which made the panel's page report a new height and start another measurement; a recorder in the page caught 26 resizes in under 0.2 seconds. The panel is now measured without being resized. Rechecked: no jumping.
+5. **The Message box was squeezed behind the buttons** in Gmail's normal-size compose window, which leaves the panel about 220 pixels. The panel is now compact (about 196 pixels), and two measuring errors that cut it short and always showed a scrollbar are fixed. Rechecked: status, recipients, the full Message box and both buttons fit with no scrollbar.
+6. **After the extension was reloaded, Gmail silently lost the extension.** Chrome leaves the old script in open tabs but cut off, so reader panels and Encrypt buttons stopped appearing until the page was reloaded. The page now shows a notice asking for a reload. The cause was confirmed in real Gmail; the notice itself has been tested only by building it, since it needs two further extension reloads to see.
+
+The browser tests also had an intermittent failure (2 runs in about 50): tests raced the key manager tab the extension opens by itself on install. Fixed; the whole suite then passed 3 times over.
+
 Two observations that are not bugs:
 
 - **Gmail's writing assistant** offered "Tab to improve" on the inserted ciphertext. Accepting would let Gmail rewrite it and ruin the message. The README now warns about it; the extension cannot prevent it.
@@ -119,7 +137,7 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 ## Not Verified
 
-- **The layout fixes in real Gmail.** They pass the browser tests against a page that copies Gmail's layout, but have not been rechecked in Gmail itself.
+- **The update notice in real Gmail** (bug 6): built and reasoned about, not yet seen on screen.
 - **Gmail changes.** Finding compose windows, reading recipients and inserting text rely on Gmail markup that Google can change at any time; the December 20 check shows only that it worked then.
 - **Real-Gmail scenarios not covered by that check:** a message from another person, several recipients, a message Gmail clips for length, and Gmail's other layouts (pop-out compose window, dark theme).
 - **File download and file picker flows** (backup download, restore, key export) were not driven by hand; their logic is unit-tested.
@@ -129,7 +147,7 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 | Priority | Still needed | Purpose |
 | --- | --- | --- |
-| Next | Recheck the layout fixes in real Gmail, and test with a second person | Confirm the fixes and the two-person flow on the real site |
+| Next | Test with a second person in real Gmail, and see the update notice on screen | Confirm the two-person flow and the last fix on the real site |
 | Next | Toolbar icon | Chrome currently shows its default |
 | Later | PGP/MIME with protected headers | Encrypt subjects; handle attachments and HTML bodies |
 | Later | Key discovery (WKD) | Find contact keys without manual exchange |
