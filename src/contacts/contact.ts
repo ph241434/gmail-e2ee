@@ -2,10 +2,12 @@ import {
   isOpenPgpFingerprint,
   parsePublicKey,
   parseRetiredPublicKey,
+  readAnyPublicKey,
   type ParsedPublicKey
 } from "../pgp/keys";
 
-export type ContactTrustStatus = "unverified" | "verified" | "changed";
+/** "revoked" means the owner withdrew this key; it cannot be verified again. */
+export type ContactTrustStatus = "unverified" | "verified" | "changed" | "revoked";
 
 /** History is capped so a contact record cannot grow without bound. */
 export const CONTACT_MAX_KEY_CHANGES = 20;
@@ -14,6 +16,9 @@ export interface ContactKeyChange {
   previousFingerprint: string;
   /** The replaced public key, kept so mail it signed can still be checked. */
   previousPublicKeyArmored: string;
+  /** Whom the replaced key was saved for. Later edits to the contact must not move it to someone else. */
+  previousName?: string;
+  previousEmail?: string;
   fingerprint: string;
   changedAt: string;
   previousVerifiedAt: string | null;
@@ -55,9 +60,16 @@ export function isVerifiedContactKey(contact: Contact, fingerprint: string | und
 /**
  * Previous keys that the user had verified before they were replaced, newest first.
  * Only these may vouch for older mail; a replaced key that was never verified proves nothing.
+ * A key can appear more than once if the contact returned to it. Only its latest entry
+ * counts, so a verification the user withdrew does not come back from an earlier one.
  */
 export function getPreviouslyVerifiedKeys(contact: Contact): ContactKeyChange[] {
-  return contact.key.changes.filter((change) => change.previousVerifiedAt !== null).reverse();
+  const latest = new Map<string, ContactKeyChange>();
+  for (const change of contact.key.changes) {
+    latest.delete(change.previousFingerprint);
+    latest.set(change.previousFingerprint, change);
+  }
+  return [...latest.values()].filter((change) => change.previousVerifiedAt !== null).reverse();
 }
 
 export function normalizeEmail(email: string): string {
@@ -84,6 +96,15 @@ export async function normalizeContactKey(armoredKey: string): Promise<ParsedPub
   }
 }
 
+/** Reads a saved key whatever its validity, so an expired or revoked one can still be handled. */
+export async function inspectContactKey(armoredKey: string): Promise<ParsedPublicKey> {
+  try {
+    return await readAnyPublicKey(armoredKey);
+  } catch (error) {
+    throw new ContactError(error instanceof Error ? error.message : "Invalid public key.");
+  }
+}
+
 /**
  * The contact email must be one of the key's self-signed user IDs, so a key published
  * for one address cannot silently be saved under another.
@@ -95,11 +116,11 @@ export function assertKeyMatchesEmail(key: ParsedPublicKey, email: string): void
 }
 
 export async function validateContactKeyMaterial(contact: Contact): Promise<Contact> {
-  const parsed = await normalizeContactKey(contact.key.publicKeyArmored);
+  const parsed = await inspectContactKey(contact.key.publicKeyArmored);
   if (parsed.fingerprint !== contact.key.fingerprint) {
     throw new ContactError("Saved contact fingerprint does not match its public key.");
   }
-  assertKeyMatchesEmail(parsed, contact.email);
+  if (contact.key.status !== "revoked") assertKeyMatchesEmail(parsed, contact.email);
   for (const change of contact.key.changes) {
     let previous: Awaited<ReturnType<typeof parseRetiredPublicKey>>;
     try {
@@ -135,7 +156,7 @@ export function parseContact(candidate: unknown): Contact {
 function parseKey(candidate: unknown): ContactKey {
   if (!isRecord(candidate) || typeof candidate.publicKeyArmored !== "string" ||
       !isFingerprint(candidate.fingerprint) || !isTimestamp(candidate.firstSeenAt) ||
-      !["unverified", "verified", "changed"].includes(String(candidate.status)) ||
+      !["unverified", "verified", "changed", "revoked"].includes(String(candidate.status)) ||
       !(candidate.verifiedAt === null || isTimestamp(candidate.verifiedAt)) ||
       (candidate.status === "verified") !== (candidate.verifiedAt !== null) ||
       !Array.isArray(candidate.changes) || candidate.changes.length > CONTACT_MAX_KEY_CHANGES) {
@@ -144,6 +165,7 @@ function parseKey(candidate: unknown): ContactKey {
   const changes = candidate.changes.map((change: unknown): ContactKeyChange => {
     if (!isRecord(change) || !isFingerprint(change.previousFingerprint) ||
         typeof change.previousPublicKeyArmored !== "string" ||
+        !isOptionalText(change.previousName, 80) || !isOptionalText(change.previousEmail, 254) ||
         !isFingerprint(change.fingerprint) || !isTimestamp(change.changedAt) ||
         !(change.previousVerifiedAt === null || isTimestamp(change.previousVerifiedAt))) {
       throw new ContactError("Saved contact key history is invalid.");
@@ -151,6 +173,8 @@ function parseKey(candidate: unknown): ContactKey {
     return {
       previousFingerprint: change.previousFingerprint,
       previousPublicKeyArmored: change.previousPublicKeyArmored,
+      ...(change.previousName === undefined ? {} : { previousName: change.previousName }),
+      ...(change.previousEmail === undefined ? {} : { previousEmail: change.previousEmail }),
       fingerprint: change.fingerprint,
       changedAt: change.changedAt, previousVerifiedAt: change.previousVerifiedAt
     };
@@ -174,6 +198,10 @@ function parseKey(candidate: unknown): ContactKey {
 
 function isFingerprint(value: unknown): value is string {
   return typeof value === "string" && isOpenPgpFingerprint(value);
+}
+
+function isOptionalText(value: unknown, maxLength: number): value is string | undefined {
+  return value === undefined || (typeof value === "string" && value.length > 0 && value.length <= maxLength);
 }
 
 function isTimestamp(value: unknown): value is string {

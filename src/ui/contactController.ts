@@ -1,9 +1,9 @@
 import type * as openpgp from "openpgp";
-import { isVerifiedContactKey, normalizeContactKey, type Contact } from "../contacts/contact";
+import { inspectContactKey, isVerifiedContactKey, normalizeContactKey, type Contact } from "../contacts/contact";
 import type { ContactLookup } from "../contacts/recipients";
 import { contactSigners, type TrustedSigner } from "../contacts/signers";
-import { formatFingerprint } from "../pgp/keys";
-import { ContactStore } from "../storage/contactStorage";
+import { formatFingerprint, type KeyValidity } from "../pgp/keys";
+import { ContactStore, type DamagedContact } from "../storage/contactStorage";
 import { markPublicKeyUnverified, markPublicKeyVerified } from "../trust/publicKeyTrust";
 import type { KeySession } from "./keySession";
 import { getSessionBridge } from "./sessionBridge";
@@ -17,6 +17,8 @@ const DEFAULT_NAMES: Record<BindingSlot, string> = { recipient: "Recipient", sen
 interface ContactView {
   slot: BindingSlot;
   contact?: Contact;
+  /** Whether the saved contact's key can still be used. */
+  validity?: KeyValidity;
   select: HTMLSelectElement;
   name: HTMLInputElement;
   email: HTMLInputElement;
@@ -93,17 +95,28 @@ export class ContactController {
     const view = this.views[slot];
     if (this.isOwnKey(slot)) return "Your key";
     const key = view.contact?.key;
+    if (this.isUnusableKey(slot)) return view.validity === "revoked" ? "Key revoked" : "Key expired";
     if (key?.status === "changed" && key.fingerprint === this.fingerprint(slot)) return "Key changed";
     return verified ? view.contact ? "Verified contact" : "Verified this session" : "Unverified";
+  }
+
+  /** True when the card shows a saved key that expired or was revoked, so it cannot be verified. */
+  isUnusableKey(slot: BindingSlot): boolean {
+    const view = this.views[slot];
+    return !!view.contact && view.validity !== undefined && view.validity !== "valid" &&
+      view.contact.key.fingerprint === this.fingerprint(slot);
   }
 
   async importKey(slot: BindingSlot, armoredKey: string): Promise<void> {
     const view = this.views[slot];
     if (view.contact) {
+      const { validity } = await inspectContactKey(armoredKey);
       const updated = await this.store.updateKey(view.contact.id, view.contact.revision, armoredKey);
       await this.applyToBindings(updated, slot);
       await this.reloadList();
-      this.actions.status(updated.key.status === "changed"
+      this.actions.status(validity === "revoked"
+        ? "Revocation saved. The revoked key is no longer used to encrypt or to confirm who signed a message."
+        : updated.key.status === "changed"
         ? "Contact key changed. Compare the new fingerprint before using it."
         : "Contact key loaded. Its saved verification applies only to this fingerprint.");
     } else {
@@ -235,14 +248,19 @@ export class ContactController {
 
   private async apply(slot: BindingSlot, contact: Contact): Promise<void> {
     const view = this.views[slot];
-    const parsed = await normalizeContactKey(contact.key.publicKeyArmored);
+    // Whatever its validity, so a contact with an expired or revoked key can be opened,
+    // given a new key, or deleted.
+    const parsed = await inspectContactKey(contact.key.publicKeyArmored);
     view.contact = contact;
+    view.validity = parsed.validity;
     view.select.value = contact.id;
     view.name.value = contact.name;
     view.email.value = contact.email;
     view.keyText.value = contact.key.publicKeyArmored;
     this.setKey(slot, parsed.key, parsed.fingerprint);
-    if (contact.key.status === "verified" && contact.key.fingerprint === parsed.fingerprint) {
+    // An expired key can still show who signed older mail, but nothing is encrypted to it.
+    const usable = parsed.validity === "valid" || (slot === "sender" && parsed.validity !== "revoked");
+    if (usable && contact.key.status === "verified" && contact.key.fingerprint === parsed.fingerprint) {
       const trust = slot === "recipient" ? this.session.recipientTrust : this.session.senderTrust;
       this.setTrust(slot, markPublicKeyVerified(trust!));
     }
@@ -278,12 +296,44 @@ export class ContactController {
   }
 
   private async reloadList(): Promise<void> {
-    this.contacts = await this.store.list();
+    const { contacts, damaged } = await this.store.listReadable();
+    this.contacts = contacts;
+    this.showDamaged(damaged);
     for (const view of Object.values(this.views)) {
       view.select.replaceChildren(new Option("Unsaved key", ""));
       for (const contact of this.contacts) view.select.add(new Option(`${contact.name} (${contact.email})`, contact.id));
       view.select.value = view.contact?.id ?? "";
     }
+  }
+
+  /** Names saved contacts that failed their checks, with a way to delete them. */
+  private showDamaged(damaged: DamagedContact[]): void {
+    const id = "damaged-contacts";
+    document.getElementById(id)?.remove();
+    if (!damaged.length) return;
+    const notice = document.createElement("div");
+    notice.id = id;
+    notice.className = "key-warning";
+    notice.setAttribute("role", "alert");
+    for (const record of damaged) {
+      const line = document.createElement("p");
+      line.textContent = `The saved contact for ${record.label} is damaged and is not used. Delete it, then add this person again. `;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "danger-button";
+      remove.textContent = "Delete damaged contact";
+      remove.addEventListener("click", async () => {
+        if (!await this.actions.confirm("Delete damaged contact?", `Delete the damaged contact for ${record.label}? You will need their public key to add them again.`)) return;
+        await this.actions.run("Deleting damaged contact...", async () => {
+          await this.store.deleteDamaged(record.id);
+          await this.reloadList();
+          this.actions.status("Damaged contact deleted.");
+        });
+      });
+      line.append(remove);
+      notice.append(line);
+    }
+    document.getElementById("recipient-contact-picker")!.append(notice);
   }
 
   private render(): void {
@@ -300,8 +350,13 @@ export class ContactController {
       view.save.textContent = view.contact ? "Save contact details" : "Save as contact";
       view.remove.hidden = !view.contact;
       view.remove.disabled = this.busy;
-      view.warning.hidden = !changed;
-      view.warning.textContent = changed ? "Key changed. Compare this fingerprint again before use." : "";
+      const unusable = this.isUnusableKey(slot);
+      view.warning.hidden = !changed && !unusable;
+      view.warning.textContent = unusable
+        ? view.validity === "revoked"
+          ? "The owner revoked this key. Ask for their new public key and load it below."
+          : "This key has expired. Ask for an updated public key and load it below."
+        : changed ? "Key changed. Compare this fingerprint again before use." : "";
       document.getElementById(`${slot}-key-name`)!.textContent = displayName;
       document.getElementById(`${slot}-verification-label`)!.textContent = own
         ? "This is your own key from your identity vault."

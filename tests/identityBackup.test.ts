@@ -5,6 +5,7 @@ import {
   exportPrivateKey,
   IdentityBackupError,
   importPrivateKey,
+  MAX_BACKUP_LENGTH,
   restoreIdentityBackup
 } from "../src/pgp/identityBackup";
 import {
@@ -61,7 +62,7 @@ describe("identity backup and restore", () => {
     [JSON.stringify({ type: "something-else", version: 1 }), "not an identity backup"],
     [JSON.stringify({ type: "gmail-e2ee-identity-backup", version: 2, vault: {} }), "newer version"],
     [JSON.stringify({ type: "gmail-e2ee-identity-backup", version: 1, vault: { version: 1 } }), "damaged or incomplete"],
-    ["x".repeat(1_000_001), "too large"]
+    ["x".repeat(MAX_BACKUP_LENGTH + 1), "too large"]
   ])("rejects a file that is not a usable backup (%#)", async (text, message) => {
     await expect(restoreIdentityBackup(text, PASSPHRASE)).rejects.toThrow(message);
     await expect(restoreIdentityBackup(text, PASSPHRASE)).rejects.toBeInstanceOf(IdentityBackupError);

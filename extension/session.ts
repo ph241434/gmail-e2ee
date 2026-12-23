@@ -1,9 +1,9 @@
 import * as openpgp from "openpgp";
 import { base64ToArrayBuffer, bytesToBase64 } from "../src/crypto/encoding";
 import { getDecryptionKeys, releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
-import { describePublicKey, OPENPGP_CONFIG } from "../src/pgp/keys";
+import { inspectPublicKey, OPENPGP_CONFIG } from "../src/pgp/keys";
 import type { SessionBridge } from "../src/ui/sessionBridge";
-import { CONTACTS_CHANGED_KEY, SESSION_KEY } from "./constants";
+import { AUTO_LOCK_MINUTES, CONTACTS_CHANGED_KEY, SESSION_KEY } from "./constants";
 
 /** The part of chrome.storage.session this module uses, so tests can substitute it. */
 export interface SessionArea {
@@ -43,12 +43,13 @@ export async function loadUnlockedIdentity(area: SessionArea = sessionArea()): P
   let keys: openpgp.PrivateKey[] = [];
   try {
     if (!isStoredIdentity(stored)) throw new Error("Unexpected session data.");
+    if (hasExpired(stored)) throw new Error("The unlock has timed out.");
     keys = await Promise.all(stored.keys.map((key) => openpgp.readPrivateKey({
       binaryKey: new Uint8Array(base64ToArrayBuffer(key)), config: OPENPGP_CONFIG
     })));
     const [privateKey, ...retiredKeys] = keys;
     if (keys.some((key) => !key.isDecrypted())) throw new Error("Session keys are not usable.");
-    return { privateKey, publicKey: await describePublicKey(privateKey.toPublic()), retiredKeys };
+    return { privateKey, publicKey: await inspectPublicKey(privateKey.toPublic()), retiredKeys };
   } catch {
     if (keys.length) releaseIdentity({ privateKey: keys[0], retiredKeys: keys.slice(1) } as UnlockedIdentity);
     await area.remove(SESSION_KEY);
@@ -60,8 +61,31 @@ export async function clearUnlockedIdentity(area: SessionArea = sessionArea()): 
   await area.remove(SESSION_KEY);
 }
 
-/** Calls `listener` whenever any extension page unlocks or locks. */
+/**
+ * Chrome's alarm normally locks first, but alarms can be late, so every page applies the
+ * time limit itself. A time in the future means the clock moved; that counts as expired.
+ */
+function hasExpired(stored: StoredIdentity): boolean {
+  const age = Date.now() - stored.unlockedAt;
+  return age >= AUTO_LOCK_MINUTES * 60_000 || age < -60_000;
+}
+
+/** Locks every page if the time limit has passed, without loading any key. */
+export async function expireUnlockedIdentity(area: SessionArea = sessionArea()): Promise<void> {
+  const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
+  if (stored !== undefined && (!isStoredIdentity(stored) || hasExpired(stored))) await area.remove(SESSION_KEY);
+}
+
+const EXPIRY_CHECK_MS = 30_000;
+
+/**
+ * Calls `listener` whenever any extension page unlocks or locks. An open page also checks
+ * the time limit itself, so a decrypted message does not stay on screen past it.
+ */
 export function onUnlockedIdentityChanged(listener: () => void): void {
+  const check = () => void expireUnlockedIdentity().catch(() => undefined);
+  setInterval(check, EXPIRY_CHECK_MS);
+  document.addEventListener("visibilitychange", check);
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === "session" && SESSION_KEY in changes) listener();
   });

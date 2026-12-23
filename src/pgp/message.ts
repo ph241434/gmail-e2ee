@@ -1,5 +1,5 @@
 import * as openpgp from "openpgp";
-import { normalizeFingerprint, OPENPGP_CONFIG } from "./keys";
+import { inspectPublicKey, normalizeFingerprint, OPENPGP_CONFIG } from "./keys";
 
 export class MessageEncryptionError extends Error {
   constructor(message: string) {
@@ -45,6 +45,10 @@ export async function encryptMessage(
   sender: openpgp.PrivateKey
 ): Promise<string> {
   const senderPublic = sender.toPublic();
+  // An expired identity still unlocks, to read old mail and to rotate, but must not send.
+  if ((await inspectPublicKey(senderPublic)).validity !== "valid") {
+    throw new MessageEncryptionError("Your own key has expired or was revoked. Rotate it in the key manager before sending.");
+  }
   const encryptionKeys = uniqueByFingerprint([...recipients, senderPublic]);
   try {
     return await openpgp.encrypt({

@@ -97,7 +97,7 @@ describe("active key session", () => {
 
   test("lock leaves the encrypted vault intact and unlockable", async () => {
     const indexedDb = new IDBFactory();
-    await saveIdentityVault(vault, indexedDb);
+    await saveIdentityVault(vault, undefined, indexedDb);
     const session = new KeySession();
     session.activate(await unlocked(), "vault");
     const armored = await encryptMessage("Message before lock", [alice.key], session.identity!.privateKey);
@@ -110,7 +110,7 @@ describe("active key session", () => {
 
   test("switching to a temporary identity releases the previous one and keeps the saved vault", async () => {
     const indexedDb = new IDBFactory();
-    await saveIdentityVault(vault, indexedDb);
+    await saveIdentityVault(vault, undefined, indexedDb);
     const first = await unlocked();
     const session = new KeySession();
     session.activate(first, "vault");

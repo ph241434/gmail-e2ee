@@ -3,6 +3,7 @@ import {
   createIdentityVault,
   createTemporaryIdentity,
   IDENTITY_VAULT_MAX_PASSPHRASE_LENGTH,
+  IDENTITY_VAULT_MAX_RETIRED_KEYS,
   IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH,
   unlockIdentityVault,
   getDecryptionKeys,
@@ -11,12 +12,18 @@ import {
   type IdentityVault,
   type UnlockedIdentity
 } from "./pgp/identityVault";
-import { describeRecipientProblem, parseAddressList, resolveRecipients } from "./contacts/recipients";
+import { assertRecipientsUnchanged, describeRecipientProblem, parseAddressList, resolveRecipients } from "./contacts/recipients";
 import { describeSigner, ownSigners } from "./contacts/signers";
 import { createIdentityBackup, exportPrivateKey, importPrivateKey, restoreIdentityBackup } from "./pgp/identityBackup";
 import { formatFingerprint } from "./pgp/keys";
 import { decryptMessage, encryptMessage, getKeyIds, getMessageRecipientKeyIds } from "./pgp/message";
-import { deleteIdentityVault, loadIdentityVault, saveIdentityVault } from "./storage/identityVaultStorage";
+import {
+  deleteIdentityVault,
+  IdentityVaultConflictError,
+  isSameVault,
+  loadIdentityVault,
+  saveIdentityVault
+} from "./storage/identityVaultStorage";
 import { isPublicKeyVerified } from "./trust/publicKeyTrust";
 import { getVaultView, KeySession, type ActiveKeySource } from "./ui/keySession";
 import { ContactController } from "./ui/contactController";
@@ -25,7 +32,13 @@ import { getSessionBridge } from "./ui/sessionBridge";
 const TEMPORARY_IDENTITY = { name: "Temporary identity", email: "temporary@example.invalid" };
 
 const session = new KeySession();
-let vaultExists = false;
+/**
+ * The saved vault as this window last loaded or saved it. Writes name the vault they mean
+ * to replace, so a window left open cannot overwrite an identity saved in another one.
+ */
+let savedVault: unknown;
+/** Counts locks and unlocks seen from other windows. */
+let sharedChanges = 0;
 let storageReady = false;
 let isBusy = false;
 /** Key IDs of the extra recipients of the last message encrypted here, for labelling. */
@@ -175,7 +188,7 @@ app.innerHTML = `
       <div class="workspace-grid">
         <div class="message-column">
           <label for="plaintext">Message to send</label>
-          <textarea id="plaintext" spellcheck="true">Meet me at 4 PM.</textarea>
+          <textarea id="plaintext" spellcheck="false" writingsuggestions="false">Meet me at 4 PM.</textarea>
           <label for="extra-recipients" class="spaced-label">Also send to (emails of verified contacts)</label>
           <input id="extra-recipients" type="text" spellcheck="false" autocomplete="off" placeholder="alice@example.com, bob@example.com">
           <button id="encrypt" type="button" disabled>Sign and encrypt</button>
@@ -286,7 +299,7 @@ const contactController = new ContactController(session, {
 vaultForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (isBusy) return;
-  const { mode } = getVaultView(vaultExists, session.source);
+  const { mode } = getVaultView(savedVault !== undefined, session.source);
   if (mode === "unlocked" || mode === "temporary") {
     clearActiveKeys();
     setStatus(mode === "unlocked" ? "Vault locked." : "Temporary identity cleared.");
@@ -300,12 +313,21 @@ vaultForm.addEventListener("submit", async (event) => {
   }
   await runOperation("Unlocking vault...", async () => {
     const vault = await loadIdentityVault();
-    if (vault === undefined) {
-      vaultExists = false;
-      throw new Error("No saved identity was found in this browser.");
+    savedVault = vault;
+    if (vault === undefined) throw new Error("No saved identity was found in this browser.");
+    const identity = await unlockIdentityVault(vault, vaultPassphraseInput.value);
+    // Unlocking takes a moment. Never activate an identity that was replaced or deleted meanwhile.
+    const current = await loadIdentityVault();
+    if (!isSameVault(vault, current)) {
+      releaseIdentity(identity);
+      savedVault = current;
+      throw new IdentityVaultConflictError();
     }
-    activateIdentity(await unlockIdentityVault(vault, vaultPassphraseInput.value), "vault");
-    setStatus("Vault unlocked. Your own key is selected on both cards.");
+    const { validity } = identity.publicKey;
+    activateIdentity(identity, "vault");
+    setStatus(validity === "valid"
+      ? "Vault unlocked. Your own key is selected on both cards."
+      : "Vault unlocked, but your key has expired or was revoked. You can still read earlier mail; rotate your key to send again.");
     focusVaultControl();
   });
 });
@@ -330,12 +352,12 @@ restoreBackupForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const file = restoreFileInput.files?.[0];
   if (isBusy || !storageReady || !file) return;
-  if (vaultExists && !await confirmVaultAction("replace")) return;
+  const replaces = savedVault;
+  if (replaces !== undefined && !await confirmVaultAction("replace")) return;
   await runOperation("Restoring backup...", async () => {
     // The backup must open with its passphrase before it may replace anything.
     const restored = await restoreIdentityBackup(await file.text(), restorePassphraseInput.value);
-    await saveIdentityVault(restored.vault);
-    vaultExists = true;
+    await storeVault(restored.vault, replaces);
     activateIdentity(restored.identity, "vault");
     restoreFileInput.value = "";
     setStatus("Backup restored and unlocked.");
@@ -357,13 +379,13 @@ exportKeyForm.addEventListener("submit", async (event) => {
 importKeyForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (isBusy || !storageReady) return;
-  if (vaultExists && !await confirmVaultAction("replace")) return;
+  const replaces = savedVault;
+  if (replaces !== undefined && !await confirmVaultAction("replace")) return;
   await runOperation("Importing private key...", async () => {
     const imported = await importPrivateKey(
       importKeyTextInput.value, importKeyPassphraseInput.value, importVaultPassphraseInput.value
     );
-    await saveIdentityVault(imported.vault);
-    vaultExists = true;
+    await storeVault(imported.vault, replaces);
     activateIdentity(imported.identity, "vault");
     setStatus("Key imported, sealed in a new vault, and unlocked.");
     focusVaultControl();
@@ -380,11 +402,12 @@ generateKeysButton.addEventListener("click", async () => {
 });
 
 deleteVaultButton.addEventListener("click", async () => {
-  if (isBusy || !vaultExists || !await confirmVaultAction("delete")) return;
+  const deletes = savedVault;
+  if (isBusy || deletes === undefined || !await confirmVaultAction("delete")) return;
   await runOperation("Deleting vault...", async () => {
-    await deleteIdentityVault();
+    await orRefreshSavedVault(deleteIdentityVault(deletes));
     await getSessionBridge().clear();
-    vaultExists = false;
+    savedVault = undefined;
     if (session.source === "vault") clearActiveKeys();
     advancedOptions.open = false;
     setStatus("Saved identity deleted.");
@@ -395,6 +418,7 @@ deleteVaultButton.addEventListener("click", async () => {
 encryptButton.addEventListener("click", async () => {
   if (!session.canEncrypt) return;
   await runOperation("Signing and encrypting...", async () => {
+    const changesBefore = sharedChanges;
     await contactController.checkBeforeUse("recipient");
     if (!session.canEncrypt || !session.identity || !session.recipientPublicKey) {
       throw new Error("Verify the current recipient key before encryption.");
@@ -410,7 +434,12 @@ encryptButton.addEventListener("click", async () => {
     const recipients = [session.recipientPublicKey, ...extras.ready.map((recipient) => recipient.key)];
     extraRecipientLabels = new Map(extras.ready.flatMap((recipient) =>
       getKeyIds(recipient.key).map((id): [string, string] => [id, recipient.email])));
-    encryptedPackageInput.value = await encryptMessage(plaintextInput.value, recipients, session.identity.privateKey);
+    const armored = await encryptMessage(plaintextInput.value, recipients, session.identity.privateKey);
+    // Another window may have withdrawn a verification while this was encrypting.
+    await contactController.checkBeforeUse("recipient");
+    await assertRecipientsUnchanged(contactController.lookup, extras.ready, session.identity?.publicKey);
+    await assertStillUnlocked(changesBefore);
+    encryptedPackageInput.value = armored;
     decryptedMessageOutput.textContent = "Nothing decrypted yet";
     const count = await renderMessageRecipients();
     setStatus(count <= 1
@@ -422,14 +451,17 @@ encryptButton.addEventListener("click", async () => {
 rotateKeyForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (isBusy || !storageReady || session.source !== "vault") return;
-  if (!await confirmAction("Rotate key?",
-    "A new key replaces your current one. Your old key is kept so earlier mail stays readable, but contacts must get and verify your new public key.",
+  const replaces = savedVault;
+  const dropOldestRetiredKey = (session.identity?.retiredKeys.length ?? 0) >= IDENTITY_VAULT_MAX_RETIRED_KEYS;
+  if (!await confirmAction("Rotate key?", dropOldestRetiredKey
+    ? `This vault already keeps ${IDENTITY_VAULT_MAX_RETIRED_KEYS} earlier keys. Rotating again permanently removes the oldest, and mail encrypted to it can no longer be read. Download a backup first if you may need it.`
+    : "A new key replaces your current one. Your old key is kept so earlier mail stays readable, but contacts must get and verify your new public key.",
     "Rotate key")) return;
   await runOperation("Rotating key...", async () => {
     const vault = await loadIdentityVault();
     if (vault === undefined) throw new Error("No saved identity was found in this browser.");
-    const rotated = await rotateIdentityVault(vault, rotatePassphraseInput.value);
-    await saveIdentityVault(rotated.vault);
+    const rotated = await rotateIdentityVault(vault, rotatePassphraseInput.value, { dropOldestRetiredKey });
+    await storeVault(rotated.vault, replaces);
     activateIdentity(rotated.identity, "vault");
     advancedOptions.open = false;
     setStatus("Key rotated. Share your new public key; your old key still opens earlier mail.");
@@ -440,6 +472,7 @@ rotateKeyForm.addEventListener("submit", async (event) => {
 decryptButton.addEventListener("click", async () => {
   if (!session.canDecrypt) return;
   await runOperation("Decrypting and verifying...", async () => {
+    const changesBefore = sharedChanges;
     try {
       await contactController.checkBeforeUse("sender");
       if (!session.canDecrypt || !session.identity || !session.senderPublicKey) {
@@ -453,6 +486,7 @@ decryptButton.addEventListener("click", async () => {
       const signerKeys = savedSigners?.map((signer) => signer.key) ?? [session.senderPublicKey];
       const result = await decryptMessage(encryptedPackageInput.value, getDecryptionKeys(session.identity), signerKeys);
       const signer = savedSigners?.find((candidate) => candidate.fingerprint === result.signerFingerprint);
+      await assertStillUnlocked(changesBefore);
       decryptedMessageOutput.textContent = result.text || "(empty message)";
       setStatus(`${signer ? describeSigner(signer) : "Signature verified."} Key ${formatFingerprint(result.signerFingerprint)}.`);
     } catch (error) {
@@ -517,11 +551,11 @@ copyIdentityKeyButton.addEventListener("click", () => {
 });
 
 async function createAndSaveVault(name: HTMLInputElement, email: HTMLInputElement, passphrase: HTMLInputElement): Promise<void> {
-  if (vaultExists && !await confirmVaultAction("replace")) return;
+  const replaces = savedVault;
+  if (replaces !== undefined && !await confirmVaultAction("replace")) return;
   await runOperation("Creating identity and encrypted vault...", async () => {
     const created = await createIdentityVault({ name: name.value, email: email.value }, passphrase.value);
-    await saveIdentityVault(created.vault);
-    vaultExists = true;
+    await storeVault(created.vault, replaces);
     activateIdentity(created.identity, "vault");
     advancedOptions.open = false;
     name.value = "";
@@ -529,6 +563,22 @@ async function createAndSaveVault(name: HTMLInputElement, email: HTMLInputElemen
     setStatus("Identity saved and unlocked. Share your public key and fingerprint with contacts.");
     focusVaultControl();
   });
+}
+
+/** Saves a vault over `replaces`: the one that was saved when the user agreed to replace it. */
+async function storeVault(vault: IdentityVault, replaces: unknown): Promise<void> {
+  await orRefreshSavedVault(saveIdentityVault(vault, replaces));
+  savedVault = vault;
+}
+
+/** After a refused write, picks up what is really saved, so the controls describe that. */
+async function orRefreshSavedVault(write: Promise<void>): Promise<void> {
+  try {
+    await write;
+  } catch (error) {
+    savedVault = await loadIdentityVault().catch(() => savedVault);
+    throw error;
+  }
 }
 
 function confirmVaultAction(action: "replace" | "delete"): Promise<boolean> {
@@ -612,7 +662,7 @@ async function renderMessageRecipients(): Promise<number> {
 }
 
 function renderControls(): void {
-  const view = getVaultView(vaultExists, session.source);
+  const view = getVaultView(savedVault !== undefined, session.source);
   vaultStatus.textContent = storageReady || session.source ? view.badge : "Storage unavailable";
   vaultStatus.dataset.mode = view.mode;
   vaultActionButton.textContent = view.primaryLabel;
@@ -634,7 +684,7 @@ function renderControls(): void {
   generateKeysButton.disabled = isBusy;
   deleteVaultButton.hidden = !view.canDeleteVault;
   deleteVaultButton.disabled = isBusy || !storageReady;
-  downloadBackupButton.hidden = !vaultExists;
+  downloadBackupButton.hidden = savedVault === undefined;
   exportKeyForm.hidden = !session.identity;
   for (const control of backupControls) control.disabled = isBusy || !storageReady;
   rotateKeyForm.hidden = !view.canRotateKey;
@@ -653,7 +703,9 @@ function renderControls(): void {
     const trust = card.slot === "recipient" ? session.recipientTrust : session.senderTrust;
     card.copyButton.disabled = isBusy || !card.keyInput.value.trim();
     card.importButton.disabled = isBusy || !card.keyInput.value.trim();
-    card.verifyCheckbox.disabled = isBusy || !trust || contactController.isOwnKey(card.slot);
+    // An expired or revoked key cannot be verified, but an earlier verification can still be withdrawn.
+    card.verifyCheckbox.disabled = isBusy || !trust || contactController.isOwnKey(card.slot) ||
+      (contactController.isUnusableKey(card.slot) && !isPublicKeyVerified(trust, trust.fingerprint));
     card.keyInput.disabled = isBusy;
   }
   plaintextInput.disabled = isBusy;
@@ -742,14 +794,26 @@ function getElement<T extends HTMLElement>(id: string): T {
 
 async function initializeVault(): Promise<void> {
   try {
-    vaultExists = (await loadIdentityVault()) !== undefined;
+    savedVault = await loadIdentityVault();
     storageReady = true;
   } catch (error) {
     setStatus(formatError(error));
   }
   renderControls();
   await syncSharedIdentity();
-  getSessionBridge().subscribe(() => void syncSharedIdentity());
+  getSessionBridge().subscribe(() => {
+    sharedChanges += 1;
+    void syncSharedIdentity();
+  });
+}
+
+/** Discards the result of an operation if another window locked or switched the identity while it ran. */
+async function assertStillUnlocked(changesBefore: number): Promise<void> {
+  if (session.source !== "vault" || sharedChanges === changesBefore) return;
+  const shared = await getSessionBridge().load();
+  const same = shared?.publicKey.fingerprint === session.ownFingerprint;
+  releaseIdentity(shared);
+  if (!same) throw new Error("Your identity was locked or changed in another window, so the result was discarded.");
 }
 
 /**
@@ -764,7 +828,10 @@ async function syncSharedIdentity(): Promise<void> {
   let shared: UnlockedIdentity | undefined;
   try {
     shared = await getSessionBridge().load();
+    // The other window may also have created, replaced or deleted the saved vault.
+    if (storageReady) savedVault = await loadIdentityVault();
   } catch {
+    releaseIdentity(shared);
     return;
   }
   const active = session.source === "vault" ? session.identity : undefined;
@@ -772,12 +839,13 @@ async function syncSharedIdentity(): Promise<void> {
     if (active) {
       clearActiveKeys(false);
       setStatus("Locked from another window.");
-    }
+    } else renderControls();
     return;
   }
   const unchanged = active?.publicKey.fingerprint === shared.publicKey.fingerprint &&
     active.retiredKeys.length === shared.retiredKeys.length;
   if (unchanged || session.source === "ephemeral") {
+    renderControls();
     releaseIdentity(shared);
     return;
   }

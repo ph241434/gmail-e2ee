@@ -236,10 +236,10 @@ describe("persistent OpenPGP contacts and trust", () => {
 
   test("contact and identity vault stores remain independent", async () => {
     const contact = await verified();
-    await saveIdentityVault(vault, factory);
-    await deleteIdentityVault(factory);
+    await saveIdentityVault(vault, undefined, factory);
+    await deleteIdentityVault(vault, factory);
     expect(await store.get(contact.id)).toEqual(contact);
-    await saveIdentityVault(vault, factory);
+    await saveIdentityVault(vault, undefined, factory);
     await store.delete(contact.id, contact.revision);
     expect(await loadIdentityVault(factory)).toEqual(vault);
   });

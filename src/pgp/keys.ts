@@ -11,7 +11,9 @@ export const OPENPGP_CONFIG: openpgp.PartialConfig = {
   v6Keys: false,
   aeadProtect: false,
   allowUnauthenticatedMessages: false,
-  allowUnauthenticatedStream: false
+  allowUnauthenticatedStream: false,
+  // Anyone with the public key can send a small message that expands enormously.
+  maxDecompressedMessageSize: 32 * 1024 * 1024
 };
 
 /** Key methods take a full Config rather than a PartialConfig. */
@@ -24,6 +26,9 @@ export interface IdentityDetails {
   email: string;
 }
 
+/** "unusable" means the key itself is fine but has no current signing or encryption key. */
+export type KeyValidity = "valid" | "expired" | "revoked" | "unusable";
+
 export interface ParsedPublicKey {
   key: openpgp.PublicKey;
   /** Re-serialized armor, so whitespace or comment differences never change stored data. */
@@ -31,6 +36,8 @@ export interface ParsedPublicKey {
   fingerprint: string;
   emails: string[];
   primaryUser: IdentityDetails;
+  /** Whether the key may be used for new mail. Keys from parsePublicKey are always "valid". */
+  validity: KeyValidity;
 }
 
 export class OpenPgpKeyError extends Error {
@@ -52,7 +59,16 @@ export async function generateIdentityKey(details: IdentityDetails): Promise<ope
   return privateKey;
 }
 
+/** Parses a public key and requires that it can be used for new mail. */
 export async function parsePublicKey(armoredKey: string): Promise<ParsedPublicKey> {
+  return requireUsable(await readAnyPublicKey(armoredKey));
+}
+
+/**
+ * Parses a public key whatever its validity. Saved keys go through this: a key that has
+ * since expired or been revoked must still be recognised, shown, replaced and deleted.
+ */
+export async function readAnyPublicKey(armoredKey: string): Promise<ParsedPublicKey> {
   let key: openpgp.Key;
   try {
     key = await openpgp.readKey({ armoredKey: armoredKey.trim(), config: OPENPGP_CONFIG });
@@ -63,23 +79,65 @@ export async function parsePublicKey(armoredKey: string): Promise<ParsedPublicKe
   if (key.isPrivate()) {
     throw new OpenPgpKeyError("This is a private key. Paste only the public key.");
   }
-  return describePublicKey(key);
+  return inspectPublicKey(key);
 }
 
+/** Describes a key and requires that it can be used for new mail. */
 export async function describePublicKey(key: openpgp.PublicKey): Promise<ParsedPublicKey> {
-  const publicKey = key.isPrivate() ? key.toPublic() : key;
+  return requireUsable(await inspectPublicKey(key));
+}
+
+export function describeUnusableKey(validity: Exclude<KeyValidity, "valid">): string {
+  switch (validity) {
+    case "expired": return "This public key has expired.";
+    case "revoked": return "This public key has been revoked by its owner.";
+    case "unusable": return "This public key must have valid encryption and signing keys.";
+  }
+}
+
+function requireUsable(parsed: ParsedPublicKey): ParsedPublicKey {
+  if (parsed.validity !== "valid") throw new OpenPgpKeyError(describeUnusableKey(parsed.validity));
+  return parsed;
+}
+
+async function checkValidity(key: openpgp.PublicKey): Promise<KeyValidity> {
+  // Counts only revocations that carry the owner's valid signature.
+  if (await key.isRevoked(undefined, undefined, new Date(), fullConfig())) return "revoked";
   try {
-    await publicKey.verifyPrimaryKey(undefined, undefined, fullConfig());
+    await key.verifyPrimaryKey(undefined, undefined, fullConfig());
+  } catch {
+    return "expired";
+  }
+  try {
+    await key.getEncryptionKey(undefined, undefined, undefined, fullConfig());
+    await key.getSigningKey(undefined, undefined, undefined, fullConfig());
+  } catch {
+    return "unusable";
+  }
+  return "valid";
+}
+
+/** Adds what a newer copy of the same key brings. Revocations are only ever added, never lost. */
+export async function mergePublicKeys(saved: ParsedPublicKey, incoming: ParsedPublicKey): Promise<ParsedPublicKey> {
+  return inspectPublicKey(await saved.key.update(incoming.key, new Date(), fullConfig()));
+}
+
+/** Describes a key whatever its validity. Throws only if no user ID is signed by the key itself. */
+export async function inspectPublicKey(key: openpgp.PublicKey): Promise<ParsedPublicKey> {
+  const publicKey = key.isPrivate() ? key.toPublic() : key;
+  const validity = await checkValidity(publicKey);
+  let primary: Awaited<ReturnType<openpgp.PublicKey["getPrimaryUser"]>>;
+  try {
+    primary = await publicKey.getPrimaryUser(undefined, undefined, fullConfig())
+      // A key that is no longer usable may have no current user ID. Ignoring dates still
+      // finds whose key it was, so it can be shown and replaced.
+      .catch((error: unknown) => {
+        if (validity === "valid") throw error;
+        return publicKey.getPrimaryUser(null as unknown as undefined, undefined, fullConfig());
+      });
   } catch {
     throw new OpenPgpKeyError("This public key is revoked, expired, or has no valid self-signature.");
   }
-  try {
-    await publicKey.getEncryptionKey(undefined, undefined, undefined, fullConfig());
-    await publicKey.getSigningKey(undefined, undefined, undefined, fullConfig());
-  } catch {
-    throw new OpenPgpKeyError("This public key must have valid encryption and signing keys.");
-  }
-  const primary = await publicKey.getPrimaryUser(undefined, undefined, fullConfig());
   // Anyone can append a user ID packet to someone else's key, so count only addresses
   // carrying a valid, unrevoked self-signature from the key owner.
   const emails: string[] = [];
@@ -91,6 +149,7 @@ export async function describePublicKey(key: openpgp.PublicKey): Promise<ParsedP
     key: publicKey,
     armoredKey: publicKey.armor(fullConfig()),
     fingerprint: normalizeFingerprint(publicKey.getFingerprint()),
+    validity,
     emails: [...new Set(emails)],
     primaryUser: {
       name: primary.user.userID?.name ?? "",

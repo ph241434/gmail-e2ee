@@ -1,6 +1,7 @@
 import * as openpgp from "openpgp";
 import {
   IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH,
+  rotationDetails,
   sealIdentity,
   unlockIdentityVault,
   validateVault,
@@ -11,8 +12,10 @@ import { describePublicKey, OPENPGP_CONFIG } from "./keys";
 
 export const IDENTITY_BACKUP_TYPE = "gmail-e2ee-identity-backup";
 export const IDENTITY_BACKUP_VERSION = 1;
-/** A backup holds one sealed vault; anything much larger is not one of ours. */
-const MAX_BACKUP_LENGTH = 1_000_000;
+/** A backup holds one sealed vault. Checked when creating one too, so none is made that cannot be restored. */
+export const MAX_BACKUP_LENGTH = 5_000_000;
+/** Keeps an imported key, sealed and backed up, well inside the backup limit. */
+const MAX_IMPORTED_KEY_LENGTH = 1_000_000;
 
 export interface IdentityBackup {
   type: typeof IDENTITY_BACKUP_TYPE;
@@ -39,7 +42,9 @@ export function createIdentityBackup(vault: IdentityVault): string {
     exportedAt: new Date().toISOString(),
     vault: validateVault(vault)
   };
-  return JSON.stringify(backup, null, 2);
+  const text = JSON.stringify(backup, null, 2);
+  if (text.length > MAX_BACKUP_LENGTH) throw new IdentityBackupError("This identity is too large to back up.");
+  return text;
 }
 
 /**
@@ -70,7 +75,9 @@ export async function restoreIdentityBackup(
     throw new IdentityBackupError("This backup is damaged or incomplete.");
   }
   // unlockIdentityVault reports a wrong passphrase and a tampered vault identically.
-  return { vault, identity: await unlockIdentityVault(vault, passphrase) };
+  const identity = await unlockIdentityVault(vault, passphrase);
+  // Stored from the parsed key, so nothing else in the file's key text is carried over.
+  return { vault: { ...vault, publicKeyArmored: identity.publicKey.armoredKey }, identity };
 }
 
 /**
@@ -83,6 +90,7 @@ export async function importPrivateKey(
   keyPassphrase: string,
   vaultPassphrase: string
 ): Promise<{ vault: IdentityVault; identity: UnlockedIdentity }> {
+  if (armoredKey.length > MAX_IMPORTED_KEY_LENGTH) throw new IdentityBackupError("This private key is too large to import.");
   let privateKey: openpgp.PrivateKey;
   try {
     privateKey = await openpgp.readPrivateKey({ armoredKey: armoredKey.trim(), config: OPENPGP_CONFIG });
@@ -111,6 +119,12 @@ export async function importPrivateKey(
   }
   if (!publicKey.primaryUser.email) {
     throw new IdentityBackupError("This key has no email address in its primary user ID.");
+  }
+  try {
+    rotationDetails(publicKey.primaryUser);
+  } catch {
+    // Better refused now than discovered when the key has to be rotated.
+    throw new IdentityBackupError("The email address in this key's primary user ID cannot be used here.");
   }
   const identity: UnlockedIdentity = { privateKey, publicKey, retiredKeys: [] };
   return { vault: await sealIdentity(identity, vaultPassphrase), identity };

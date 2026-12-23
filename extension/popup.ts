@@ -2,7 +2,7 @@ import "../src/style.css";
 import "./extension.css";
 import { releaseIdentity, unlockIdentityVault, type UnlockedIdentity } from "../src/pgp/identityVault";
 import { formatFingerprint } from "../src/pgp/keys";
-import { loadIdentityVault } from "../src/storage/identityVaultStorage";
+import { IdentityVaultConflictError, isSameVault, loadIdentityVault } from "../src/storage/identityVaultStorage";
 import {
   clearUnlockedIdentity,
   loadUnlockedIdentity,
@@ -25,6 +25,7 @@ const lockButton = element<HTMLButtonElement>("lock");
 const keyManagerButton = element<HTMLButtonElement>("open-key-manager");
 
 let busy = false;
+let renderCount = 0;
 
 unlockForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -37,6 +38,8 @@ unlockForm.addEventListener("submit", async (event) => {
     const vault = await loadIdentityVault();
     if (vault === undefined) throw new Error("No saved identity. Open the key manager to create one.");
     identity = await unlockIdentityVault(vault, passphraseInput.value);
+    // Unlocking takes a moment. Never share an identity that was replaced or deleted meanwhile.
+    if (!isSameVault(vault, await loadIdentityVault())) throw new IdentityVaultConflictError();
     await saveUnlockedIdentity(identity);
     message.textContent = "Unlocked.";
   } catch (error) {
@@ -62,6 +65,7 @@ keyManagerButton.addEventListener("click", () => void chrome.runtime.openOptions
 onUnlockedIdentityChanged(() => void render());
 
 async function render(): Promise<void> {
+  const current = ++renderCount;
   let identity: UnlockedIdentity | undefined;
   let vaultExists = false;
   try {
@@ -69,6 +73,11 @@ async function render(): Promise<void> {
     vaultExists = (await loadIdentityVault()) !== undefined;
   } catch (error) {
     message.textContent = error instanceof Error ? error.message : "Storage is unavailable.";
+  }
+  // A lock or unlock that happened meanwhile has its own, newer call.
+  if (current !== renderCount) {
+    releaseIdentity(identity);
+    return;
   }
   const mode = identity ? "unlocked" : vaultExists ? "locked" : "setup";
   lockStatus.textContent = { unlocked: "Unlocked", locked: "Locked", setup: "No saved identity" }[mode];
