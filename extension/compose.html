@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Write an encrypted message</title>
+  </head>
+  <body class="frame-body compose-frame">
+    <main class="frame">
+      <p id="compose-status" class="frame-status" role="status" aria-live="polite">Loading...</p>
+      <button id="compose-unlock" type="button" hidden>Unlock Gmail E2EE</button>
+      <form id="compose-form" class="compose-form" hidden>
+        <div class="compose-to">
+          <label for="compose-recipients">Encrypt to</label>
+          <input id="compose-recipients" type="text" spellcheck="false" autocomplete="off"
+            title="Every address must be you or a verified contact" placeholder="alice@example.com, bob@example.com">
+        </div>
+        <label for="compose-text" class="visually-hidden">Message</label>
+        <textarea id="compose-text" spellcheck="true" placeholder="Message (stays in this box until it is encrypted)"></textarea>
+        <ul id="compose-problems" class="frame-problems" role="alert" hidden></ul>
+        <div class="button-row">
+          <button id="compose-encrypt" type="submit">Encrypt and insert</button>
+          <button id="compose-cancel" class="secondary-button" type="button">Cancel</button>
+        </div>
+      </form>
+    </main>
+    <script type="module" src="./compose.ts"></script>
+  </body>
+</html>

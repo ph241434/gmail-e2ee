@@ -53,6 +53,7 @@ Unlocking with the vault passphrase happens only in the popup or the key manager
 4. The frame decrypts with the identity's current and retired keys and requires a signature from a trusted signer: the user, a verified contact, or a contact key that was verified before it was replaced.
 5. It shows the text with `textContent` only, plus who signed it. If the signer's address differs from the address Gmail displayed, it says so.
 6. The frame reports only its height back to the page.
+7. It repeats steps 4 and 5 when the identity is locked or unlocked, and when the key manager saves, verifies, unverifies or deletes a contact. The key manager signals that by writing a random marker, never contact data, to session storage.
 
 Unsigned messages, messages from unverified keys, tampered messages, and messages not addressed to the user show an explanation and no plaintext.
 
@@ -85,6 +86,12 @@ Frames check `event.origin` and `event.source`, and post back with an explicit t
 - Manifest V3, minimum permissions: `storage`, `alarms`. No host permissions beyond the content script match for `https://mail.google.com/*`.
 - `viewer.html` and `compose.html` are web-accessible only to `https://mail.google.com`.
 - Extension pages use `script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors https://mail.google.com`, so no inline or remote script can run and no other site can frame the pages.
+
+## Testing
+
+`npm run test:e2e` builds a test variant of the extension (`dist-extension-e2e/`) and loads it into Chromium with Playwright. The variant differs from the real build in one way: it also accepts `http://localhost:4173`, where `e2e/fake-gmail.html` stands in for Gmail. That page copies the markup the content script relies on and records every window message and every change to its compose box, so tests can assert that plaintext never reaches the page. The real build contains no trace of the test origin.
+
+The stand-in page is not Gmail. Everything in `extension/content/gmailDom.ts` encodes an assumption about Gmail's markup and needs a manual check against the real site.
 
 ## Known limits
 

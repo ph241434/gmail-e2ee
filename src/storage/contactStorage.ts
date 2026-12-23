@@ -22,7 +22,8 @@ export class ContactConflictError extends ContactError {
 }
 
 export class ContactStore {
-  constructor(private readonly factory: IDBFactory = indexedDB) {}
+  /** `onChanged` runs after each successful write: a new, edited, verified, unverified or deleted contact. */
+  constructor(private readonly factory: IDBFactory = indexedDB, private readonly onChanged?: () => void) {}
 
   async list(): Promise<Contact[]> {
     const records = await this.read((store) => store.getAll());
@@ -180,6 +181,7 @@ export class ContactStore {
     } finally {
       database.close();
     }
+    this.onChanged?.();
   }
 
   private async open(): Promise<IDBDatabase> {

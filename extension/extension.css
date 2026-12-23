@@ -4,3 +4,30 @@
 .popup-form { display: grid; gap: 8px; margin-top: 12px; }
 .popup .button-row { margin-top: 14px; }
 .popup .identity-summary { margin-top: 4px; }
+
+/* Reader and compose frames, shown inside the Gmail page. */
+.frame-body { background: #fff; }
+.frame { padding: 10px 12px 12px; }
+.frame-status { color: #52606a; font-size: 0.82rem; font-weight: 600; overflow-wrap: anywhere; }
+.frame-status[data-mode="ok"] { color: #19583e; }
+.frame-status[data-mode="error"] { color: #903a20; }
+.frame-warning { margin-top: 6px; color: #903a20; font-size: 0.82rem; font-weight: 600; overflow-wrap: anywhere; }
+.frame-text { margin: 10px 0 0; color: #232a30; font: inherit; font-size: 0.92rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.frame button { margin-top: 10px; }
+.frame-problems { margin: 8px 0 0; padding-left: 18px; color: #903a20; font-size: 0.82rem; }
+/* Gmail's normal compose window leaves the panel about 220 pixels, so it is kept compact. */
+.compose-frame .frame { padding: 8px 10px 6px; }
+.compose-form { display: grid; gap: 6px; margin-top: 6px; }
+.compose-to { display: flex; align-items: center; gap: 8px; }
+.compose-to label { flex: none; margin: 0; font-size: 0.8rem; }
+.compose-form input[type="text"] { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; }
+.compose-form textarea { min-height: 72px; padding: 8px; font-size: 0.88rem; }
+.compose-frame button { min-height: 34px; padding: 5px 14px; font-size: 0.86rem; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.compose-form .button-row button { flex: 0 1 180px; }
+/* When Gmail gives the panel less room than it needs, the panel scrolls and the buttons stay in view. */
+.compose-form .button-row { position: sticky; bottom: 0; margin-top: 0; padding: 4px 0 2px; background: #fff; }
+.compose-form .button-row button { margin-top: 0; }
+/* The compose panel may scroll; reserving the scrollbar space keeps its text from reflowing, and its height from changing, when the scrollbar comes and goes. */
+html:has(> body.compose-frame) { scrollbar-gutter: stable; }
