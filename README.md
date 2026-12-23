@@ -153,6 +153,8 @@ The browser tests run the real extension code in Chromium against `e2e/fake-gmai
 
 That check found three layout bugs, since fixed and covered by browser tests: the compose panel's buttons were cut off by Gmail's fixed-height compose window, the Encrypt button in a reply sat under Gmail's "Help me write" hint, and the reader panel did not shrink after locking. All three were rechecked in real Gmail and pass. The recheck found that the compose panel jumped briefly on first open, that it was too tall for Gmail's normal compose window, and that Gmail silently lost the extension after an extension update until the page was reloaded. These are fixed too: the first two rechecked in real Gmail, the third now shows a notice asking for a reload. Gmail's markup is not a stable interface, so a future Gmail change can break the integration again; everything that depends on it is in `extension/content/gmailDom.ts`.
 
+**Between two real Gmail accounts, reported December 23, 2026.** Two accounts in separate Chrome profiles swapped and verified keys and exchanged mail in both directions. Mail from a contact not yet verified was refused with no text shown, and appeared after the contact was verified and Gmail reloaded. The same person controlled both accounts, so this was not a usability test.
+
 To try it:
 
 ```bash
@@ -186,7 +188,7 @@ This does not hide sender and recipient addresses, timestamps, message size, rou
 - The Gmail page decides where the extension's frames appear and can cover or imitate them, though it cannot read them.
 - In Gmail, only To and CC recipients are read. BCC recipients are not encrypted to.
 - Gmail's writing assistant offers to rewrite the message body, including inserted ciphertext. Accepting it corrupts the message, and the extension cannot prevent it.
-- Replies do not quote the decrypted text, and a reader already showing a message is not refreshed when a contact's verification changes.
+- Replies do not quote the decrypted text, and a reader already showing a message is not refreshed when a contact's verification changes; reload Gmail to see it.
 - The OpenPGP.js dependency must be kept up to date. Version 6.1.1, for example, fixed a signature-spoofing flaw (CVE-2025-47934).
 - Storage is tied to the browser profile and exact origin, including the port.
 
@@ -268,5 +270,6 @@ tests/
 
 - PGP/MIME (RFC 3156) with protected headers, so subjects and attachments are covered.
 - Key discovery through WKD.
-- Test with a second person in real Gmail.
+- Refresh open messages when a contact's verification changes.
+- A usability test with a second person.
 - A toolbar icon, and attachments as separate encrypted files.

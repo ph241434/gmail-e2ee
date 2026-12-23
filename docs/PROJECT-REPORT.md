@@ -1,6 +1,6 @@
 # Gmail E2EE Project Report
 
-Prepared November 14, 2026, and revised December 20, 2026 after the extension was checked by hand in the real Gmail website. This report describes the source on `feature/gmail-integration`, the last branch of the stack listed under [Branches and merge order](#branches-and-merge-order). It replaces the October 14 report, which described the earlier custom RSA design.
+Prepared November 14, 2026, and revised December 20 and 23, 2026 after the extension was checked by hand in the real Gmail website, first with one account and then between two. This report describes the source on `feature/gmail-integration`, the last branch of the stack listed under [Branches and merge order](#branches-and-merge-order). It replaces the October 14 report, which described the earlier custom RSA design.
 
 ## Project Position
 
@@ -129,6 +129,20 @@ Two things found during this work are worth knowing:
 - **GnuPG and text-like salts.** After a batch import, GnuPG 2.4.8 rejected an exported key with "Bad passphrase" whenever the key's random salt happened to look like text (9 of 9 such keys failed, 30 of 30 others worked, all else equal). The export now avoids such values. This removed one cause of failure, not all of them; see the open issue below.
 - **Clipped messages.** A browser test caught the page scan matching the wrong block when a clipped message was followed by a complete one. Each block is now matched from its own start marker.
 
+### Two-account check
+
+On December 23, 2026 the project owner reported a completed exchange between two real Gmail accounts, in separate Chrome profiles with separate identities. The public keys were copied between the two key managers, imported and saved as contacts, and each imported fingerprint was compared with the one the other identity shows for itself.
+
+| Check | Result |
+| --- | --- |
+| Mail from a contact not yet verified | Pass: "Signed with a key you have not verified", and no message text |
+| The same mail after verifying the contact and reloading Gmail | Pass: text shown, "Signed by ... (verified contact)" |
+| A new message in the other direction, between verified contacts | Pass: text shown, "Signed by ... (verified contact)" |
+
+The messages took roughly 14 and 20 seconds to arrive.
+
+Both accounts were controlled by the same person. This confirms that the exchange works technically between two identities. It is not a usability test: it does not show whether two people can swap keys and compare fingerprints correctly without help.
+
 ## Known Open Issue
 
 GnuPG 2.4.8 with libgcrypt 1.12.0, which is what Ubuntu 26.04 and the CI runner have, does not reliably accept a private key exported by this app. The same key file is accepted or rejected, with "Bad passphrase" or with "Bad secret key" for the encryption subkey, depending on things that have nothing to do with the key: the length of the path to GnuPG's home folder, whether another key was created there first, and whether the agent has a config file. The key files GnuPG stores are identical in the passing and failing cases. That points to a defect on the GnuPG side, but the cause has not been found. The same GnuPG handles keys it exported itself, which use different protection settings (AES-128 and SHA-1, where this app's export uses AES-256 and SHA-256). GnuPG 2.4.7 with libgcrypt 1.9.4, the copy in Git for Windows, accepts this app's keys.
@@ -139,7 +153,8 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 - **The update notice in real Gmail** (bug 6): built and reasoned about, not yet seen on screen.
 - **Gmail changes.** Finding compose windows, reading recipients and inserting text rely on Gmail markup that Google can change at any time; the December 20 check shows only that it worked then.
-- **Real-Gmail scenarios not covered by that check:** a message from another person, several recipients, a message Gmail clips for length, and Gmail's other layouts (pop-out compose window, dark theme).
+- **Use by two different people.** The two-account check had one person on both sides.
+- **Real-Gmail scenarios not covered by these checks:** several recipients, a message Gmail clips for length, and Gmail's other layouts (pop-out compose window, dark theme).
 - **File download and file picker flows** (backup download, restore, key export) were not driven by hand; their logic is unit-tested.
 - **Other browsers.** Only Chromium was tested.
 
@@ -147,7 +162,9 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 | Priority | Still needed | Purpose |
 | --- | --- | --- |
-| Next | Test with a second person in real Gmail, and see the update notice on screen | Confirm the two-person flow and the last fix on the real site |
+| Next | See the update notice on screen | Confirm the last fix on the real site |
+| Next | Refresh open messages when a contact's verification changes | Today Gmail must be reloaded before a newly verified contact's message appears |
+| Later | Usability test with a second person | Find out whether key exchange and fingerprint comparison work without help |
 | Next | Toolbar icon | Chrome currently shows its default |
 | Later | PGP/MIME with protected headers | Encrypt subjects; handle attachments and HTML bodies |
 | Later | Key discovery (WKD) | Find contact keys without manual exchange |
@@ -169,7 +186,7 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 ## Branches and Merge Order
 
-The work is a stack of pull requests, each based on the one before. Merge them in this order; GitHub retargets each to `main` as the one below it merges.
+The work is a stack of pull requests, each based on the one before. Merge them in this order, each with a merge commit rather than a squash, and delete the merged branch each time. Deleting it is what makes GitHub retarget the next pull request to `main`; if the branch is kept, the next one merges into that old branch and never reaches `main`. Check the target before each merge.
 
 | PR | Branch | Adds |
 | --- | --- | --- |
