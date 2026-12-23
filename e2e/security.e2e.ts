@@ -93,6 +93,8 @@ test("if Gmail alters the encrypted text, the message is kept and offered for co
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(mail);
   await frame.locator("#compose-text").fill("do not lose me");
+  // Checked first, so a failure below can only mean the panel lost the text.
+  await expect(frame.locator("#compose-text")).toHaveValue("do not lose me");
   await frame.locator("#compose-encrypt").click();
   await expect(frame.locator("#compose-problems")).toContainText("did not take the encrypted text");
   await expect(frame.locator("#compose-text")).toHaveValue("do not lose me");

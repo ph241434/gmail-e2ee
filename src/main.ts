@@ -39,6 +39,8 @@ const session = new KeySession();
 let savedVault: unknown;
 /** Counts locks and unlocks seen from other windows. */
 let sharedChanges = 0;
+/** Counts checks of the shared lock state, so a slow one cannot undo a newer one. */
+let syncCount = 0;
 let storageReady = false;
 let isBusy = false;
 /** Key IDs of the extra recipients of the last message encrypted here, for labelling. */
@@ -821,6 +823,7 @@ async function assertStillUnlocked(changesBefore: number): Promise<void> {
  * toolbar popup, or the auto-lock timer). Does nothing in the plain web page.
  */
 async function syncSharedIdentity(): Promise<void> {
+  const current = ++syncCount;
   if (isBusy) {
     setTimeout(() => void syncSharedIdentity(), 500);
     return;
@@ -831,6 +834,11 @@ async function syncSharedIdentity(): Promise<void> {
     // The other window may also have created, replaced or deleted the saved vault.
     if (storageReady) savedVault = await loadIdentityVault();
   } catch {
+    releaseIdentity(shared);
+    return;
+  }
+  // A lock or unlock that happened meanwhile has its own, newer call.
+  if (current !== syncCount) {
     releaseIdentity(shared);
     return;
   }
