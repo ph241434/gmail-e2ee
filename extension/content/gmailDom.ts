@@ -53,28 +53,39 @@ export function normalizeArmor(text: string): string | undefined {
   return [ARMOR_BEGIN, ...headers, "", ...body, ARMOR_END].join("\n");
 }
 
+/** Bounds the work a page full of begin markers can cause. */
+const MAX_BLOCK_STARTS = 200;
+
 /**
- * Finds armored messages shown on the page. Text inside editable areas is skipped, so a
+ * Finds up to `limit` armored messages shown on the page. Text inside editable areas is skipped, so a
  * message the user is about to send is never replaced.
  */
-export function findArmoredBlocks(root: ParentNode & Node): ArmoredBlock[] {
+export function findArmoredBlocks(root: ParentNode & Node, limit: number): ArmoredBlock[] {
   const blocks: ArmoredBlock[] = [];
   const document = root.ownerDocument ?? (root as Document);
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const offset = (node as Text).data.indexOf(ARMOR_BEGIN);
-    if (offset < 0) continue;
+  // One text node can hold several messages, for example in preformatted text.
+  const starts: { node: Node; offset: number }[] = [];
+  for (let node = walker.nextNode(); node && starts.length < MAX_BLOCK_STARTS; node = walker.nextNode()) {
+    const { data } = node as Text;
+    if (!data.includes(ARMOR_BEGIN)) continue;
+    if (!node.parentElement || node.parentElement.closest(`[contenteditable="true"], textarea, script, style, [${MARKER_ATTRIBUTE}]`)) continue;
+    for (let offset = data.indexOf(ARMOR_BEGIN); offset >= 0 && starts.length < MAX_BLOCK_STARTS; offset = data.indexOf(ARMOR_BEGIN, offset + 1)) {
+      starts.push({ node, offset });
+    }
+  }
+  for (const { node, offset } of starts) {
+    if (blocks.length >= limit) break;
     let element = node.parentElement;
-    if (!element || element.closest(`[contenteditable="true"], textarea, script, style, [${MARKER_ATTRIBUTE}]`)) continue;
     // Climb to the smallest ancestor that holds an end marker after this begin marker.
     const textFrom = (ancestor: Element, toEnd: boolean): string => {
       const range = document.createRange();
       if (toEnd) {
-        range.setStart(node!, offset);
+        range.setStart(node, offset);
         range.setEndAfter(ancestor.lastChild ?? ancestor);
       } else {
         range.setStartBefore(ancestor.firstChild ?? ancestor);
-        range.setEnd(node!, offset);
+        range.setEnd(node, offset);
       }
       return range.toString();
     };
@@ -131,36 +142,70 @@ function findComposeContainer(box: Element): Element {
   return fallback ?? box.parentElement ?? box;
 }
 
+const BCC_AREA = '[name="bcc"], [aria-label*="bcc" i]';
+/** Where Gmail is known to put recipient chips. */
+const RECIPIENT_AREA = '[role="option"], [role="listbox"], [name="to"], [name="cc"]';
+
 /**
  * Addresses in the To and CC fields of the compose window around `box`. Gmail has shown
  * recipients both as form fields and as chips carrying the address in an attribute, so
- * both are read. The result only pre-fills the compose frame, where the user checks it.
+ * both are read. Chips in a recognised recipient field win; only if there are none is any
+ * other element carrying an address used. BCC addresses are left out, because every
+ * recipient's key ID is visible to the others. The result only pre-fills the compose
+ * frame, where the user checks it.
  */
 export function readRecipients(box: Element): string[] {
   const container = findComposeContainer(box);
   const found: string[] = [];
-  const add = (value: string | null | undefined) => {
-    for (const match of (value ?? "").match(EMAIL_PATTERN) ?? []) {
-      const email = match.toLowerCase();
-      if (!found.includes(email)) found.push(email);
-    }
+  const addressesIn = (...values: (string | null | undefined)[]) =>
+    values.flatMap((value) => (value ?? "").match(EMAIL_PATTERN) ?? []).map((email) => email.toLowerCase());
+  const add = (emails: string[]) => {
+    for (const email of emails) if (!found.includes(email)) found.push(email);
   };
+  const chipAddresses = (chip: Element) => addressesIn(chip.getAttribute("data-hovercard-id"), chip.getAttribute("email"));
   for (const field of container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-    'input[name="to"], input[name="cc"], textarea[name="to"], textarea[name="cc"]')) add(field.value);
-  for (const chip of container.querySelectorAll("[data-hovercard-id], [email]")) {
-    if (box.contains(chip)) continue;
-    add(chip.getAttribute("data-hovercard-id"));
-    add(chip.getAttribute("email"));
+    'input[name="to"], input[name="cc"], textarea[name="to"], textarea[name="cc"]')) add(addressesIn(field.value));
+  const chips = [...container.querySelectorAll("[data-hovercard-id], [email]")].filter((chip) => !box.contains(chip));
+  // The container itself may be labelled with every field it holds, so only areas inside it count.
+  const isIn = (chip: Element, area: string) => {
+    const match = chip.closest(area);
+    return match !== null && match !== container && container.contains(match);
+  };
+  const isBcc = (chip: Element) => isIn(chip, BCC_AREA);
+  const recognised = chips.filter((chip) => !isBcc(chip) && isIn(chip, RECIPIENT_AREA));
+  if (recognised.length) {
+    for (const chip of recognised) add(chipAddresses(chip));
+    return found;
   }
+  // Gmail's collapsed summary can repeat BCC addresses outside the BCC field.
+  const bcc = new Set([
+    ...chips.filter(isBcc).flatMap(chipAddresses),
+    ...[...container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name="bcc"], textarea[name="bcc"]')]
+      .flatMap((field) => addressesIn(field.value))
+  ]);
+  for (const chip of chips) add(chipAddresses(chip).filter((email) => !bcc.has(email)));
   return found;
+}
+
+/** True when the box holds this message and nothing else a reader would see. */
+function holdsOnly(box: HTMLElement, armored: string): boolean {
+  const text = extractText(box);
+  const begin = text.indexOf(ARMOR_BEGIN);
+  const end = text.indexOf(ARMOR_END, begin);
+  if (begin < 0 || end < 0 || normalizeArmor(text) !== normalizeArmor(armored)) return false;
+  const rest = text.slice(0, begin) + text.slice(end + ARMOR_END.length);
+  return rest.replace(/[\s\u200b-\u200d\u2060\ufeff]/g, "") === "";
 }
 
 /**
  * Replaces the compose body with armored text. Tries the browser's own text insertion
  * first, because Gmail reacts to it like typing; falls back to setting the content
- * directly. Returns false if the text did not end up in the box.
+ * directly. Returns false if the box does not end up holding that text and nothing else,
+ * since anything left beside it would be sent unencrypted.
  */
 export function insertArmoredText(box: HTMLElement, armored: string): boolean {
+  // Text placed in an editor Gmail has already thrown away would be lost without a trace.
+  if (!box.isConnected) return false;
   const document = box.ownerDocument;
   box.focus();
   let inserted = false;
@@ -174,10 +219,10 @@ export function insertArmoredText(box: HTMLElement, armored: string): boolean {
   } catch {
     inserted = false;
   }
-  if (!inserted || normalizeArmor(extractText(box)) !== normalizeArmor(armored)) {
+  if (!inserted || !holdsOnly(box, armored)) {
     box.replaceChildren();
     for (const line of armored.split("\n")) box.append(document.createTextNode(line), document.createElement("br"));
     box.dispatchEvent(new Event("input", { bubbles: true }));
   }
-  return normalizeArmor(extractText(box)) === normalizeArmor(armored);
+  return holdsOnly(box, armored);
 }

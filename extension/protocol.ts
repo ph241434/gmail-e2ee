@@ -22,8 +22,11 @@ export interface EncryptedMessage { type: "gmail-e2ee:encrypted"; frameId: strin
 /** Compose frame to page: the user closed the editor without encrypting. */
 export interface CancelMessage { type: "gmail-e2ee:cancel"; frameId: string }
 
+/** Page to compose frame: Gmail's editor did not take the encrypted text, so nothing may be discarded. */
+export interface InsertFailedMessage { type: "gmail-e2ee:insert-failed"; frameId: string }
+
 export type FrameToPageMessage = ReadyMessage | ResizeMessage | EncryptedMessage | CancelMessage;
-export type PageToFrameMessage = ShowMessage | ComposeMessage;
+export type PageToFrameMessage = ShowMessage | ComposeMessage | InsertFailedMessage;
 
 export function newFrameId(): string {
   return crypto.randomUUID();
@@ -49,6 +52,7 @@ export function parsePageMessage(data: unknown, frameId: string): PageToFrameMes
       : [];
     return { type: data.type, frameId, recipients };
   }
+  if (data.type === "gmail-e2ee:insert-failed") return { type: data.type, frameId };
   return undefined;
 }
 

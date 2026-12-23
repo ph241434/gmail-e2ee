@@ -27,6 +27,8 @@ function extensionAvailable(): boolean {
     return false;
   }
 }
+/** A hostile email could hold thousands of blocks. Past this many readers, ciphertext is left as it is. */
+const MAX_VIEWERS = 50;
 const MIN_FRAME_HEIGHT = 60;
 const MAX_FRAME_HEIGHT = 4_000;
 const ACCENT = "#176b87";
@@ -40,8 +42,8 @@ interface MountedFrame {
   input: PageToFrameMessage;
   /** The frame's content height, as it last reported it. */
   contentHeight: number;
-  /** Compose frames only: the Gmail editor being replaced, and how to close the frame. */
-  compose?: { box: HTMLElement; close: () => void };
+  /** Compose frames only: the Gmail editor being replaced, and how to put encrypted text in it. */
+  compose?: { box: HTMLElement; close: () => void; insert: (armored: string) => boolean };
 }
 
 const frames = new Map<string, MountedFrame>();
@@ -158,7 +160,10 @@ function mountViewer(block: ArmoredBlock): void {
     });
     wrapper.append(toggle);
   }
-  block.element.insertAdjacentElement("afterend", wrapper);
+  // One element can hold several messages; their readers follow it in the same order.
+  let previous: Element = block.element;
+  while (previous.nextElementSibling?.getAttribute(MARKER_ATTRIBUTE) === "viewer") previous = previous.nextElementSibling;
+  previous.insertAdjacentElement("afterend", wrapper);
   frames.set(frameId, {
     iframe,
     contentHeight: MIN_FRAME_HEIGHT,
@@ -196,6 +201,8 @@ function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
   const frameId = newFrameId();
   const wrapper = createWrapper("compose");
   const iframe = createFrame("compose.html", frameId, "Write an encrypted message (Gmail E2EE)");
+  // Lets the frame's own "Copy encrypted text" button work if Gmail refuses the text.
+  iframe.allow = "clipboard-write";
   wrapper.append(iframe);
   const previousDisplay = box.style.display;
   box.style.display = "none";
@@ -216,11 +223,23 @@ function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
     box.style.display = previousDisplay;
     toolbar.style.display = "";
   };
+  // The editor must be visible to accept text, so the two swap places while trying. The
+  // panel is hidden, not removed: removing it would discard the message.
+  const insert = (armored: string) => {
+    box.style.display = previousDisplay;
+    wrapper.style.display = "none";
+    const inserted = insertArmoredText(box, armored);
+    if (!inserted) {
+      box.style.display = "none";
+      wrapper.style.display = "";
+    }
+    return inserted;
+  };
   frames.set(frameId, {
     iframe,
     contentHeight: MIN_FRAME_HEIGHT,
     input: { type: "gmail-e2ee:compose", frameId, recipients: readRecipients(box) },
-    compose: { box, close }
+    compose: { box, close, insert }
   });
 }
 
@@ -247,11 +266,11 @@ window.addEventListener("message", (event) => {
       break;
     case "gmail-e2ee:encrypted":
       if (!frame.compose) break;
-      frame.compose.close();
-      if (!insertArmoredText(frame.compose.box, message.armored)) {
-        // The page refused the text. Leave it for the user to copy rather than lose it.
-        void navigator.clipboard.writeText(message.armored).catch(() => undefined);
-        window.alert("Gmail E2EE could not place the encrypted text in the message. It was copied to the clipboard; paste it into the message body.");
+      // The frame still holds the message, so it is removed only once the text is in place.
+      if (frame.compose.insert(message.armored)) frame.compose.close();
+      else {
+        const failed: PageToFrameMessage = { type: "gmail-e2ee:insert-failed", frameId: message.frameId };
+        frame.iframe.contentWindow?.postMessage(failed, EXTENSION_ORIGIN);
       }
       break;
   }
@@ -261,7 +280,10 @@ function scan(): void {
   for (const [frameId, frame] of frames) {
     if (!frame.iframe.isConnected) frames.delete(frameId);
   }
-  for (const block of findArmoredBlocks(document.body)) mountViewer(block);
+  const viewers = [...frames.values()].filter((frame) => !frame.compose).length;
+  if (viewers < MAX_VIEWERS) {
+    for (const block of findArmoredBlocks(document.body, MAX_VIEWERS - viewers)) mountViewer(block);
+  }
   for (const box of findComposeBoxes(document)) {
     if (!box.hasAttribute(MARKER_ATTRIBUTE)) mountComposeToolbar(box);
   }
