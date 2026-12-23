@@ -143,14 +143,18 @@ function findComposeContainer(box: Element): Element {
 }
 
 const BCC_AREA = '[name="bcc"], [aria-label*="bcc" i]';
-/** Where Gmail is known to put recipient chips. */
-const RECIPIENT_AREA = '[role="option"], [role="listbox"], [name="to"], [name="cc"]';
+/**
+ * Where Gmail is known to show To and CC recipients: chips in a field, and the summary line
+ * it shows once the fields are collapsed (class aoD), which also lists addresses that were
+ * typed but never became chips.
+ */
+const RECIPIENT_AREA = '[role="option"], [role="listbox"], [name="to"], [name="cc"], .aoD';
 
 /**
  * Addresses in the To and CC fields of the compose window around `box`. Gmail has shown
  * recipients both as form fields and as chips carrying the address in an attribute, so
- * both are read. Chips in a recognised recipient field win; only if there are none is any
- * other element carrying an address used. BCC addresses are left out, because every
+ * both are read, along with anything typed but not yet turned into a chip. Recognised
+ * places win; only if they hold no address is any other element carrying one used. BCC addresses are left out, because every
  * recipient's key ID is visible to the others. The result only pre-fills the compose
  * frame, where the user checks it.
  */
@@ -164,7 +168,9 @@ export function readRecipients(box: Element): string[] {
   };
   const chipAddresses = (chip: Element) => addressesIn(chip.getAttribute("data-hovercard-id"), chip.getAttribute("email"));
   for (const field of container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-    'input[name="to"], input[name="cc"], textarea[name="to"], textarea[name="cc"]')) add(addressesIn(field.value));
+    'input[name="to"], input[name="cc"], textarea[name="to"], textarea[name="cc"], [name="to"] input, [name="cc"] input')) {
+    add(addressesIn(field.value));
+  }
   const chips = [...container.querySelectorAll("[data-hovercard-id], [email]")].filter((chip) => !box.contains(chip));
   // The container itself may be labelled with every field it holds, so only areas inside it count.
   const isIn = (chip: Element, area: string) => {
@@ -172,17 +178,19 @@ export function readRecipients(box: Element): string[] {
     return match !== null && match !== container && container.contains(match);
   };
   const isBcc = (chip: Element) => isIn(chip, BCC_AREA);
-  const recognised = chips.filter((chip) => !isBcc(chip) && isIn(chip, RECIPIENT_AREA));
-  if (recognised.length) {
-    for (const chip of recognised) add(chipAddresses(chip));
-    return found;
-  }
-  // Gmail's collapsed summary can repeat BCC addresses outside the BCC field.
+  // Never take an address from elsewhere if it is in the BCC field.
   const bcc = new Set([
     ...chips.filter(isBcc).flatMap(chipAddresses),
-    ...[...container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name="bcc"], textarea[name="bcc"]')]
+    ...[...container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name="bcc"], textarea[name="bcc"], [name="bcc"] input')]
       .flatMap((field) => addressesIn(field.value))
   ]);
+  const recognised = chips.filter((chip) => !isBcc(chip) && isIn(chip, RECIPIENT_AREA));
+  for (const chip of recognised) {
+    // Someone in both To and BCC is still a visible To recipient, but the summary cannot tell.
+    const summary = isIn(chip, ".aoD");
+    add(chipAddresses(chip).filter((email) => !summary || !bcc.has(email)));
+  }
+  if (recognised.length) return found;
   for (const chip of chips) add(chipAddresses(chip).filter((email) => !bcc.has(email)));
   return found;
 }

@@ -135,6 +135,49 @@ test("only To and CC addresses are picked up, never BCC or addresses elsewhere i
   await expect(recipients).toHaveValue("carol@example.test, stranger@example.test");
 });
 
+test("addresses still being typed in To or CC are picked up, and those in BCC are not", async ({ context, extensionId }) => {
+  await createIdentity(context, extensionId, "First", ME);
+  const mail = await openMail(context, ME);
+  // The layout real Gmail used on 23 December 2026: each field is an element named to, cc
+  // or bcc holding confirmed chips and an input, plus a summary line that repeats To and CC.
+  await mail.evaluate(() => {
+    const form = document.querySelector("#compose-form")!;
+    const field = (name: string, chip: string, typed: string) => {
+      const area = document.createElement("div");
+      area.setAttribute("name", name);
+      if (chip) {
+        const option = document.createElement("div");
+        option.setAttribute("role", "option");
+        option.setAttribute("data-hovercard-id", chip);
+        area.append(option);
+      }
+      const input = document.createElement("input");
+      input.setAttribute("role", "combobox");
+      input.value = typed;
+      area.append(input);
+      form.append(area);
+    };
+    field("to", "to@example.test", "");
+    field("cc", "", "typed-cc@example.test,");
+    field("bcc", "bcc@example.test", "typed-bcc@example.test,");
+    const summary = document.createElement("div");
+    summary.className = "aoD hl";
+    for (const email of ["to@example.test", "typed-cc@example.test", "summary-cc@example.test", "typed-bcc@example.test"]) {
+      const name = document.createElement("span");
+      name.setAttribute("email", email);
+      name.setAttribute("data-hovercard-id", email);
+      summary.append(name);
+    }
+    form.append(summary);
+  });
+  await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
+  const value = await composeFrame(mail).locator("#compose-recipients").evaluate(async (input: HTMLInputElement) => {
+    for (let waited = 0; !input.value && waited < 5_000; waited += 50) await new Promise((done) => setTimeout(done, 50));
+    return input.value;
+  });
+  expect(value.split(", ").sort()).toEqual(["summary-cc@example.test", "to@example.test", "typed-cc@example.test"]);
+});
+
 test("forged messages from the page or another frame are ignored", async ({ context, extensionId }) => {
   await createIdentity(context, extensionId, "First", ME);
   const mail = await openMail(context, ME);
