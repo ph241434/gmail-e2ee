@@ -4,13 +4,13 @@ Date: 23 December 2026. Branch: `feature/security-hardening`, based on `ef9cdbc`
 
 This report covers the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The review was used as a list of leads: each finding was reproduced against the code before anything was changed.
 
-**Result:** all 6 high, 10 medium and 1 low findings were real and are fixed. So are the review's additional notes, except one policy question that needs a decision (see [Remaining risks](#remaining-risks)). Checking the code against the Phase 5 list turned up 7 further problems, also fixed.
+**Result:** all 6 high, 10 medium and 1 low findings were real and are fixed. So are the review's additional notes, except one policy question that needs a decision (see [Remaining risks](#remaining-risks)). Checking the code against the Phase 5 list, and then trying it in real Gmail, turned up 9 further problems, also fixed.
 
 This work was done and tested by the same assistant. It has not been independently reviewed.
 
 ## Findings from the review
 
-Severity is the review's own rating. Tests marked (browser) are in `e2e/security.e2e.ts`; the others are in `tests/securityRegressions.test.ts` unless another file is named.
+Severity is the review's own rating. Tests marked (browser) are in `e2e/security.e2e.ts`, and those marked (timing) in `e2e/races.e2e.ts`; the others are in `tests/securityRegressions.test.ts` unless another file is named.
 
 ### Identity and trust
 
@@ -48,10 +48,10 @@ Severity is the review's own rating. Tests marked (browser) are in `e2e/security
 
 | Note | Outcome |
 | --- | --- |
-| Spell checking on plaintext fields | Fixed: turned off, along with browser writing suggestions. Chrome's enhanced spell check sends text to Google. Checked by reading the code; there is no automated test |
+| Spell checking on plaintext fields | Fixed: turned off, along with browser writing suggestions. Chrome's enhanced spell check sends text to Google. Tested (timing) |
 | Auto-lock relied only on Chrome's alarm | Fixed: the limit is applied whenever a key is loaded, and every open extension page checks it every 30 seconds. Tested |
 | No limit on decompressed message size | Fixed: 32 MiB. Tested with a message that expands beyond it |
-| Slow lock checks could overwrite newer ones in the compose frame | Fixed in the compose frame and the popup. Checked by reading the code; there is no dedicated test |
+| Slow lock checks could overwrite newer ones in the compose frame | Fixed in the compose frame and the popup. Testing this showed that the key manager had the same problem, see below. Tested on every page (timing) |
 | Several messages in one block of text got one reader | Fixed. Tested (browser) |
 | A replaced, previously verified key can sign new mail | **Open:** needs a policy decision, see below |
 
@@ -62,8 +62,10 @@ Severity is the review's own rating. Tests marked (browser) are in `e2e/security
 | A damaged contact, not only an expired one, blocked reading all mail | Damaged records are set apart, trusted for nothing, and can be deleted from the key manager | a damaged contact is set apart... |
 | A revoked key could become current again if an older copy was imported | What is already known about a key in the history is merged in first | a revocation for a key the contact has already replaced... |
 | A decrypted message could stay on screen past the time limit if the alarm was late | Open pages apply the limit themselves | an unlock older than the time limit... |
-| Unlocking while another window replaced the vault could bring the old identity back | The saved vault is compared again after unlocking | Checked by reading the code; no dedicated test |
-| A result could appear in the key manager after another window locked it | Results are discarded if the identity was locked or changed meanwhile | Checked by reading the code; no dedicated test |
+| Unlocking while another window replaced the vault could bring the old identity back | The saved vault is compared again after unlocking | unlocking in the popup / key manager while another window... (timing) |
+| A result could appear in the key manager after another window locked it | Results are discarded if the identity was locked or changed meanwhile | locking from another window discards... (timing) |
+| After locking, a slow lock check could finish late and unlock the key manager again, key included | Only the newest check counts | an outdated lock check cannot unlock... (timing) |
+| The first fix for M8 left out a CC address that Gmail had not yet turned into a chip, without saying so. Found in real Gmail | Typed addresses and Gmail's collapsed summary line are read too, still without BCC | addresses still being typed... (browser) |
 | An email with thousands of encrypted blocks could open unlimited readers | At most 50 readers per page | an email full of encrypted blocks... (browser) |
 | Origin and source-window checks had no test | The checks were already correct; a test now covers them | forged messages from the page... (browser) |
 
@@ -76,23 +78,45 @@ Run on 23 December 2026 on Windows 11. The final counts are for the finished cod
 | Type checking | `npm run typecheck` | Passed |
 | Unit and integration tests | `npm test` | 153 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 23 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 30 passed |
 | Web build | `vite build` | Succeeded |
-| Extension build | `npm run build:extension` | Succeeded, in a temporary copy. It contains no test-page address |
+| Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
 | Sensitive material | pattern search over the changes | No private keys, tokens or real addresses found |
 
 The new tests were also run against the code before the fixes. All of them failed there except two that guard behaviour which was already correct: forged revocations are ignored, and forged page messages are ignored. Two of the unit tests fail there partly because they call functions that did not exist yet; the underlying problems had been reproduced separately first.
 
+The timing tests hold one step at a known point, so they do not depend on the computer's speed. With the guards they cover removed, all six fail. The key manager's late unlock failed its test before the fix.
+
+**One unexplained failure.** In one full run, with several browsers working at once, "if Gmail alters the encrypted text..." found the message box empty. It passed in 6 direct repeats, and the text was kept in 100 instrumented attempts, 60 of them under heavier load, in which the extension never cleared it. The likeliest cause is that the simulated typing did not arrive, but that is not proven. The test now checks the text before encrypting as well, so a repeat would show which it was.
+
 Three existing test files were adjusted because vault writes now say what they replace, and one because the backup limit changed. No test was removed or weakened.
 
 These checks ran with the uncommitted `vite` and `vitest` updates that were already in the working copy. They are not part of this branch.
 
-**Not checked:**
+## Check in real Gmail
 
-- The changes have not been tried in the real Gmail website. The rules for finding recipients and for checking the message body are the ones most likely to behave differently there.
-- `dist-extension/`, the folder Chrome loads, has not been rebuilt, so your installed copy still runs the old code.
-- CI has not run, because nothing has been pushed.
+Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded. No email was sent.
+
+| Check | Result |
+| --- | --- |
+| Update notice after the extension is reloaded | Pass: it appeared on screen by itself |
+| Vault and contacts after the update | Before the update the identity and its verified contact were listed. After it, the identity unlocked and encrypted. Contacts not yet looked at again |
+| Opening the panel while locked | Pass: it asked to unlock |
+| Encrypting and inserting | Pass: the email held one complete encrypted block and nothing else, encrypted to one key, and the panel closed |
+| Plaintext kept from the page | Pass: the typed text was never in the Gmail page or in any message sent to it |
+| How Gmail marks To, CC and BCC | Read from the page. The old code picked up the BCC address; on the same draft the new rules found To and CC only |
+
+**Waiting for the project owner.** These steps happen inside the extension's panels, or need the vault passphrase:
+
+1. Reload the extension at `chrome://extensions` in each Chrome profile, because it was rebuilt after this check, then reload Gmail.
+2. The key manager still lists the contacts.
+3. With To, an unfinished CC and a BCC filled in, the panel lists To and CC but not BCC.
+4. An address that is not a contact is refused, and the typed text stays.
+5. An existing encrypted email opens, disappears on locking, and returns on unlocking without reloading Gmail.
+6. An open email from a contact follows that contact being verified and unverified.
+
+**Not checked:** CI has not run, because nothing has been pushed.
 
 ## Remaining risks
 
@@ -102,5 +126,5 @@ These checks ran with the uncommitted `vite` and `vitest` updates that were alre
 4. **Rotation publishes no revocation** for the user's own old key, so contacts learn of it only by hand.
 5. **Contacts are not in backups,** and are stored without encryption or tamper protection.
 6. **Keys are bytes in JavaScript memory while unlocked.** Code running on the extension's origin could copy them.
-7. **BCC detection is based on assumed Gmail markup.** The recipient list is shown for checking before anything is encrypted.
+7. **Recipient detection depends on Gmail's markup,** as seen on 23 December 2026. Google can change it. The recipient list is shown for checking before anything is encrypted.
 8. **History is limited.** Only the latest 20 key changes of each contact are kept.

@@ -18,7 +18,7 @@ Gmail was this project's starting point. It becomes the first optional integrati
 | Contacts, fingerprint verification, key-change detection, revocation | Implemented |
 | Encrypting, signing, decrypting and verifying text for several recipients | Implemented |
 | Copying and pasting encrypted text without Gmail | Implemented in the key manager page, with a demo-style interface |
-| Gmail extension | Implemented, and checked by hand in Gmail before the latest security changes |
+| Gmail extension | Implemented. The latest security changes are partly checked in real Gmail; see the [remediation report](docs/SECURITY-REMEDIATION.md#check-in-real-gmail) |
 | Installable desktop app | Planned |
 | Files | Planned |
 
