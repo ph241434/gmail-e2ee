@@ -6,6 +6,7 @@ import { formatFingerprint } from "../pgp/keys";
 import { ContactStore } from "../storage/contactStorage";
 import { markPublicKeyUnverified, markPublicKeyVerified } from "../trust/publicKeyTrust";
 import type { KeySession } from "./keySession";
+import { getSessionBridge } from "./sessionBridge";
 
 /** Which binding a card controls: the key we encrypt to, or the signer we require. */
 export type BindingSlot = "recipient" | "sender";
@@ -34,7 +35,11 @@ interface ContactUiActions {
 }
 
 export class ContactController {
-  private readonly store = new ContactStore();
+  // A failed announcement must not turn a saved decision into a reported error; the next
+  // render of any other page reads the saved contacts anyway.
+  private readonly store = new ContactStore(undefined, () => {
+    void getSessionBridge().announceContactsChanged().catch(() => undefined);
+  });
   private readonly views: Record<BindingSlot, ContactView>;
   private contacts: Contact[] = [];
   private ready = false;

@@ -3,7 +3,7 @@ import { base64ToArrayBuffer, bytesToBase64 } from "../src/crypto/encoding";
 import { getDecryptionKeys, releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
 import { describePublicKey, OPENPGP_CONFIG } from "../src/pgp/keys";
 import type { SessionBridge } from "../src/ui/sessionBridge";
-import { SESSION_KEY } from "./constants";
+import { CONTACTS_CHANGED_KEY, SESSION_KEY } from "./constants";
 
 /** The part of chrome.storage.session this module uses, so tests can substitute it. */
 export interface SessionArea {
@@ -67,12 +67,24 @@ export function onUnlockedIdentityChanged(listener: () => void): void {
   });
 }
 
+export async function announceContactsChanged(area: SessionArea = sessionArea()): Promise<void> {
+  await area.set({ [CONTACTS_CHANGED_KEY]: crypto.randomUUID() });
+}
+
+/** Calls `listener` whenever the key manager saves, verifies, unverifies or deletes a contact. */
+export function onContactsChanged(listener: () => void): void {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === "session" && CONTACTS_CHANGED_KEY in changes) listener();
+  });
+}
+
 /** Lets the key manager page share its unlocked identity with the popup and Gmail frames. */
 export const chromeSessionBridge: SessionBridge = {
   load: () => loadUnlockedIdentity(),
   save: (identity) => saveUnlockedIdentity(identity),
   clear: () => clearUnlockedIdentity(),
-  subscribe: onUnlockedIdentityChanged
+  subscribe: onUnlockedIdentityChanged,
+  announceContactsChanged: () => announceContactsChanged()
 };
 
 function isStoredIdentity(value: unknown): value is StoredIdentity {

@@ -295,6 +295,20 @@ describe("persistent OpenPGP contacts and trust", () => {
     expect(await store.findByEmail("nobody@example.test")).toBeUndefined();
   });
 
+  test("announces every successful change, and never a failed one", async () => {
+    let announced = 0;
+    const announcing = new ContactStore(factory, () => { announced += 1; });
+    const contact = await announcing.create("Alice", ALICE.email, aliceKey);
+    const trusted = await announcing.setVerified(contact.id, contact.revision, contact.key.fingerprint, true);
+    const withdrawn = await announcing.setVerified(trusted.id, trusted.revision, trusted.key.fingerprint, false);
+    expect(announced).toBe(3);
+    await expect(announcing.setVerified(contact.id, contact.revision, contact.key.fingerprint, true)).rejects.toBeInstanceOf(ContactConflictError);
+    await expect(announcing.create("Impostor", ALICE.email, aliceReplacementKey)).rejects.toBeInstanceOf(ContactError);
+    expect(announced).toBe(3);
+    await announcing.delete(withdrawn.id, withdrawn.revision);
+    expect(announced).toBe(4);
+  });
+
   test("unavailable contact storage never reports a successful read or save", async () => {
     const unavailable = new ContactStore({
       open: () => { throw new DOMException("Storage unavailable", "SecurityError"); }

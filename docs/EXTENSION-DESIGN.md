@@ -53,6 +53,7 @@ Unlocking with the vault passphrase happens only in the popup or the key manager
 4. The frame decrypts with the identity's current and retired keys and requires a signature from a trusted signer: the user, a verified contact, or a contact key that was verified before it was replaced.
 5. It shows the text with `textContent` only, plus who signed it. If the signer's address differs from the address Gmail displayed, it says so.
 6. The frame reports only its height back to the page.
+7. It repeats steps 4 and 5 when the identity is locked or unlocked, and when the key manager saves, verifies, unverifies or deletes a contact. The key manager signals that by writing a random marker, never contact data, to session storage.
 
 Unsigned messages, messages from unverified keys, tampered messages, and messages not addressed to the user show an explanation and no plaintext.
 

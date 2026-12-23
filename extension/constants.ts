@@ -1,6 +1,9 @@
 /** Key under which the unlocked identity is held in chrome.storage.session. */
 export const SESSION_KEY = "unlockedIdentity";
 
+/** Key whose value changes whenever saved contacts do. It holds a random marker, never contact data. */
+export const CONTACTS_CHANGED_KEY = "contactsChanged";
+
 /** The identity locks itself this long after it was unlocked. */
 export const AUTO_LOCK_MINUTES = 60;
 export const AUTO_LOCK_ALARM = "gmail-e2ee-auto-lock";

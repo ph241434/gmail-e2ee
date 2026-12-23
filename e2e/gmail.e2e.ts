@@ -152,6 +152,34 @@ test("the reader warns when the displayed sender is not the signer, and refuses 
   await expect(unverified.locator("#viewer-text")).toBeHidden();
 });
 
+test("an open message follows the contact's verification without reloading the page", async ({ user, otherUser }) => {
+  const pavelManager = await createIdentity(user.context, user.extensionId, "Pavel Test", PAVEL);
+  const bobManager = await createIdentity(otherUser.context, otherUser.extensionId, "Bob Test", BOB);
+  const [pavelKey, bobKey] = [await ownPublicKey(pavelManager), await ownPublicKey(bobManager)];
+  await addContact(pavelManager, bobKey, { verify: true });
+  await addContact(bobManager, pavelKey, { verify: false });
+  const armored = await composeEncrypted(await openMail(user.context, PAVEL, [BOB]), SECRET);
+
+  // The message is opened while Pavel is still unverified.
+  const bobMail = await openMail(otherUser.context, BOB);
+  await bobMail.evaluate(([sender, text]) => (window as any).showMessage({ sender, text }), [PAVEL, armored]);
+  const viewer = viewerFrame(bobMail);
+  await expect(viewer.locator("#viewer-status")).toContainText("Signed with a key you have not verified");
+  await expect(viewer.locator("#viewer-text")).toHaveText("");
+
+  // Verifying him in the key manager makes the open message readable.
+  await bobManager.locator("#verify-recipient-key").click();
+  await expect(viewer.locator("#viewer-text")).toHaveText(SECRET);
+  await expect(viewer.locator("#viewer-status")).toContainText("(verified contact)");
+
+  // Withdrawing it takes the text off the screen again, and out of the frame.
+  await bobManager.locator("#verify-recipient-key").click();
+  await expect(viewer.locator("#viewer-status")).toContainText("Signed with a key you have not verified");
+  await expect(viewer.locator("#viewer-text")).toBeHidden();
+  await expect(viewer.locator("#viewer-text")).toHaveText("");
+  expect(await everythingThePageSaw(bobMail)).not.toContain(SECRET);
+});
+
 test("armored text is found in the layouts Gmail uses, and left alone while being written", async ({ user, otherUser }) => {
   await introduce(user, otherUser);
   const pavelMail = await openMail(user.context, PAVEL, [BOB]);

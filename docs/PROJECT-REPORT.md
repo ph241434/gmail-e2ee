@@ -69,9 +69,9 @@ The Gmail page is treated as untrusted: it belongs to the provider the tool prot
 | Check | Result |
 | --- | --- |
 | Typecheck | Passes |
-| Unit tests | 133 tests in 10 files pass |
+| Unit tests | 134 tests in 10 files pass |
 | Web page build, extension build | Pass |
-| Browser tests | 14 Playwright tests pass in Chromium with the built extension loaded; the whole suite passed 3 runs in a row after a test race was fixed |
+| Browser tests | 15 Playwright tests pass in Chromium with the built extension loaded; the whole suite passed 3 runs in a row after a test race was fixed |
 | Real Gmail, by hand | 11 checks in Chrome with a real Gmail account, then a recheck of every fix: all pass (details below) |
 | GnuPG interoperability | Messages and public keys both ways, and importing a GnuPG private key, with GnuPG 2.4.7 (Windows) and 2.4.8 (Linux). Exporting a private key to GnuPG works with 2.4.7 only; see the open issue below |
 
@@ -141,6 +141,8 @@ On December 23, 2026 the project owner reported a completed exchange between two
 
 The messages took roughly 14 and 20 seconds to arrive.
 
+The reload in the second check was needed because an open message rechecked its signer only on lock and unlock. It now does so whenever a contact is saved, verified, unverified or deleted, so a message appears as soon as its sender is verified and is hidden as soon as that is withdrawn. A browser test covers both; it has not yet been tried in real Gmail.
+
 Both accounts were controlled by the same person. This confirms that the exchange works technically between two identities. It is not a usability test: it does not show whether two people can swap keys and compare fingerprints correctly without help.
 
 ## Known Open Issue
@@ -153,6 +155,7 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 - **The update notice in real Gmail** (bug 6): built and reasoned about, not yet seen on screen.
 - **Gmail changes.** Finding compose windows, reading recipients and inserting text rely on Gmail markup that Google can change at any time; the December 20 check shows only that it worked then.
+- **Open messages following a contact's verification in real Gmail.** Covered by a browser test only.
 - **Use by two different people.** The two-account check had one person on both sides.
 - **Real-Gmail scenarios not covered by these checks:** several recipients, a message Gmail clips for length, and Gmail's other layouts (pop-out compose window, dark theme).
 - **File download and file picker flows** (backup download, restore, key export) were not driven by hand; their logic is unit-tested.
@@ -163,7 +166,6 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 | Priority | Still needed | Purpose |
 | --- | --- | --- |
 | Next | See the update notice on screen | Confirm the last fix on the real site |
-| Next | Refresh open messages when a contact's verification changes | Today Gmail must be reloaded before a newly verified contact's message appears |
 | Later | Usability test with a second person | Find out whether key exchange and fingerprint comparison work without help |
 | Next | Toolbar icon | Chrome currently shows its default |
 | Later | PGP/MIME with protected headers | Encrypt subjects; handle attachments and HTML bodies |

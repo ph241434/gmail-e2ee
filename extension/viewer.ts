@@ -5,7 +5,7 @@ import { getDecryptionKeys, releaseIdentity, type UnlockedIdentity } from "../sr
 import { decryptMessage, MessageDecryptionError } from "../src/pgp/message";
 import { ContactStore } from "../src/storage/contactStorage";
 import { element, frameId, onPageMessage, openUnlockWindow, postToPage, reportHeight } from "./frame";
-import { loadUnlockedIdentity, onUnlockedIdentityChanged } from "./session";
+import { loadUnlockedIdentity, onContactsChanged, onUnlockedIdentityChanged } from "./session";
 
 // Reader frame: decrypts one message and shows it. The Gmail page supplies the armored
 // text and the sender address it displays; it never receives anything back but a height.
@@ -48,11 +48,12 @@ function explain(error: unknown): string {
 async function render(): Promise<void> {
   const current = ++renderCount;
   if (armored === undefined) return;
-  // Clear anything on screen first, so plaintext never outlives a lock.
+  // Clear anything on screen first, so plaintext never outlives a lock or a withdrawn verification.
   show({ status: "Decrypting...", mode: "info" });
   let identity: UnlockedIdentity | undefined;
   try {
     identity = await loadUnlockedIdentity();
+    if (current !== renderCount) return;
     if (!identity) {
       show({ status: "Encrypted message. Unlock Gmail E2EE to read it.", mode: "info", locked: true });
       return;
@@ -75,6 +76,8 @@ async function render(): Promise<void> {
 
 unlockButton.addEventListener("click", openUnlockWindow);
 onUnlockedIdentityChanged(() => void render());
+// Verifying a contact can make this message readable, and withdrawing it must hide it again.
+onContactsChanged(() => void render());
 onPageMessage((message) => {
   if (message.type !== "gmail-e2ee:show") return;
   armored = message.armored;

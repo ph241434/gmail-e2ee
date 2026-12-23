@@ -11,13 +11,16 @@ export interface SessionBridge {
   clear(): Promise<void>;
   /** Calls `listener` when another page unlocks or locks. */
   subscribe(listener: () => void): void;
+  /** Tells other pages that saved contacts changed, so anything they decided from them is checked again. */
+  announceContactsChanged(): Promise<void>;
 }
 
 const memoryOnly: SessionBridge = {
   load: async () => undefined,
   save: async () => undefined,
   clear: async () => undefined,
-  subscribe: () => undefined
+  subscribe: () => undefined,
+  announceContactsChanged: async () => undefined
 };
 
 let bridge: SessionBridge = memoryOnly;
