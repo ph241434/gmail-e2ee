@@ -41,7 +41,7 @@ The two frames are cross-origin to Gmail, so the page cannot read their contents
 
 - **Identity vault and contacts**: IndexedDB under the extension origin, unchanged from the web app. Extension pages share it; the Gmail page and content script cannot reach it.
 - **Unlocked identity**: `chrome.storage.session`. Chrome keeps this area in memory only, clears it when the browser closes, and with the `TRUSTED_CONTEXTS` access level (set explicitly by the background worker) hides it from content scripts. Manifest V3 background workers are stopped after a short idle time, so the unlocked key cannot simply live in a worker variable.
-- **Auto-lock**: when an identity is unlocked the background worker sets an alarm; when it fires, the session entry is removed and every open frame and page drops its key and clears any plaintext on screen.
+- **Auto-lock**: when an identity is unlocked the background worker sets an alarm; when it fires, the session entry is removed and every open frame and page drops its key and clears any plaintext on screen. Alarms can be late, so the time limit is also applied whenever the key is loaded, and every open extension page checks it every 30 seconds.
 
 Unlocking with the vault passphrase happens only in the popup or the key manager, which Chrome draws itself. The frames inside Gmail never ask for the passphrase: a page can position a frame misleadingly, so the frames only offer a button that opens the popup window.
 
@@ -63,8 +63,11 @@ Unsigned messages, messages from unverified keys, tampered messages, and message
 2. Clicking it opens a `compose.html` frame over the compose box and posts the addresses it found in the To and CC fields.
 3. The user checks or edits the recipients and types the message in the frame.
 4. The frame resolves every address to a verified contact key. If any address cannot be resolved, it encrypts nothing and lists the problems.
-5. It signs, encrypts to all recipients and to the user, and posts the armored text back.
-6. The content script replaces the compose body with the armored text. The user sends with Gmail's own Send button.
+5. It signs and encrypts to all recipients and to the user. It then checks that the same identity is still unlocked and every recipient is still verified, and only then posts the armored text back.
+6. The content script replaces the compose body with the armored text and checks that nothing else is left in it. Only then is the frame, with the typed message, removed. The user sends with Gmail's own Send button.
+7. If the text could not be placed, the frame keeps the message and offers the encrypted text for copying.
+
+A draft survives a lock and a key rotation, and is cleared if a different identity is unlocked. Spell checking and writing suggestions are off, because some browsers send that text to a server.
 
 ## Messages between the page and the frames
 
@@ -75,6 +78,7 @@ All messages are plain objects with a `type` starting `gmail-e2ee:` and a random
 | frame to page | `ready` | nothing; asks for input |
 | page to reader | `show` | armored text, displayed sender address |
 | page to compose | `compose` | addresses from To and CC |
+| page to compose | `insert-failed` | nothing; the text could not be placed |
 | reader or compose to page | `resize` | frame height |
 | compose to page | `encrypted` | armored text |
 | compose to page | `cancel` | nothing |
@@ -98,7 +102,8 @@ The stand-in page is not Gmail. Everything in `extension/content/gmailDom.ts` en
 - **Gmail's page structure is not a stable interface.** Finding compose boxes and recipient fields relies on attributes Gmail has used for years, but Google can change them. Reading relies only on the armored text itself. When a lookup fails, the compose frame still works with recipients typed by hand, and the armored text can be copied.
 - **Redressing.** The page controls where frames sit and can cover or imitate them. It cannot read them. The frames never accept the passphrase for this reason.
 - **Metadata.** Sender, recipients, subject, timing and size remain visible to Gmail. Recipient key IDs are visible in every encrypted message.
-- **BCC.** Only To and CC are read. A BCC recipient is not encrypted to unless added by hand, and would then be visible to the others by key ID.
+- **At most 50 readers** are opened on a page. Further encrypted messages stay as text.
+- **BCC.** Only To and CC are read, as far as Gmail's markup identifies them, so check the list. A BCC recipient is not encrypted to unless added by hand, and would then be visible to the others by key ID.
 - **Clipped messages.** Gmail truncates very long messages in the thread view; a truncated armored block is not detected until the full message is opened.
 - **Replies do not quote** the decrypted text, because the compose frame never receives it.
 - **A compromised browser or a malicious extension with broader permissions** can defeat all of this.

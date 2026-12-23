@@ -2,6 +2,10 @@
 
 [![CI](https://github.com/ph241434/gmail-e2ee/actions/workflows/ci.yml/badge.svg)](https://github.com/ph241434/gmail-e2ee/actions/workflows/ci.yml)
 
+## Direction
+
+This project is becoming a standalone, offline-capable encryption app for messages and files, with Gmail as an optional integration. That app does not exist yet: today this is a key manager page and a Gmail extension on a shared OpenPGP core. See the [roadmap](ROADMAP.md), the [security remediation report](docs/SECURITY-REMEDIATION.md), and the [proposal for the next phase](docs/PHASE-6-PROPOSAL.md).
+
 ## Status
 
 **This branch (`feature/openpgp-prototype`) replaces the custom RSA message format with standard OpenPGP.** The earlier branches built a custom format with RSA-OAEP, RSA-PSS and AES-GCM; this prototype keeps that project's vault, contacts and trust model but speaks OpenPGP, so messages interoperate with GnuPG, Thunderbird, Proton Mail, Mailvelope and FlowCrypt.
@@ -20,12 +24,12 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 134 unit tests, plus 15 browser tests that load the built extension into Chromium
+- 153 unit tests, plus 23 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
 
-This is an educational end-to-end encryption proof of concept intended to eventually integrate with Gmail. It deliberately stays local: no Google APIs, OAuth flow, or key server.
+This is an educational end-to-end encryption project. It deliberately stays local: no Google APIs, OAuth flow, or key server.
 
 ```text
 plaintext -> sign (inside) -> encrypt to recipient + self -> armored PGP message -> decrypt -> verify expected signer -> plaintext
@@ -104,11 +108,14 @@ Contacts live in the separate `gmail-e2ee-openpgp-contacts` database. Each conta
 - Importing a key prefills the name and email from its primary user ID.
 - The contact email must appear in one of the key's self-signed user IDs. Changing the email requires another of the key's addresses and clears verification.
 - One key cannot be saved under two contacts, and one email cannot belong to two contacts.
-- Private keys are rejected on import. Revoked or expired keys, and keys without valid encryption and signing capability, are rejected too.
+- Private keys are rejected on import. So are revoked or expired keys, and keys without valid encryption and signing capability, when they would become a contact's key.
 - New contacts start unverified. Compare the fingerprint through a separate trusted channel, then tick the checkbox.
-- Re-importing the same primary key keeps its trust and stores the new armor, so added user IDs or subkeys are not lost.
+- Re-importing the same primary key keeps its trust and merges in what is new, so added user IDs or subkeys are not lost.
+- Importing a copy that its owner has revoked marks the contact **Key revoked**. The key is no longer encrypted to and no longer vouches for any message, and an older copy cannot undo that.
+- A contact whose key has expired stays in the list and can be given a new key or deleted. The old key still vouches for mail it signed while it was valid.
+- A damaged record is set apart and used for nothing. The key manager offers to delete it.
 - A different fingerprint marks the contact **Key changed**, clears verification, and records the old and new fingerprints. Returning to an older key also needs fresh verification.
-- The replaced public key is stored in the history. If you had verified it before it was replaced, it still vouches for older mail it signed, and the app says so when it does. A replaced key that was never verified vouches for nothing.
+- The replaced public key is stored in the history. If you had verified it before it was replaced, it still vouches for mail it signed, under the name and address it was verified for, and the app says so when it does. A replaced key that was never verified, or whose verification you withdrew, vouches for nothing.
 - User IDs that do not carry a valid self-signature from the key owner are ignored, since anyone can append one to someone else's key.
 - Writes use revision checks, so a stale tab cannot overwrite a newer decision. The app re-reads a saved contact before every encrypt or decrypt.
 
@@ -116,7 +123,7 @@ Fingerprints are OpenPGP fingerprints (40 hex digits for v4 keys), shown in the 
 
 ## Recipients
 
-`resolveRecipients` in `src/contacts/recipients.ts` turns a list of addresses into keys. An address is ready only if it is your own or a saved contact whose current key is verified. If any address is unknown, unverified, or has a changed key, nothing is encrypted and each problem is listed. Sending to some recipients while silently leaving one out would be worse than stopping.
+`resolveRecipients` in `src/contacts/recipients.ts` turns a list of addresses into keys. An address is ready only if it is your own or a saved contact whose current key is verified. If any address is unknown, unverified, or has a changed, expired or revoked key, nothing is encrypted and each problem is listed. Sending to some recipients while silently leaving one out would be worse than stopping.
 
 In the demo page, the **Encrypt to** card supplies the main recipient and **Also send to** takes more addresses.
 
@@ -183,6 +190,7 @@ This does not hide sender and recipient addresses, timestamps, message size, rou
 - Contacts, trust records and history are stored unencrypted and are not signed or tamper-proof against code running in this origin.
 - There is no passphrase recovery and no automatic sync between devices. A backup file or exported key must be moved by hand, and each is only as strong as its passphrase. Replacing or deleting the vault without a backup makes every message encrypted to it unreadable. Rotating the key does not.
 - Contacts and their trust decisions are not part of a backup.
+- A replaced key you had verified is accepted for new mail too, labelled as a previous key. Someone who stole it could use that until you import its owner's revocation.
 - Rotation does not publish a revocation for the old key, and contacts learn about the new key only when you send it to them.
 - Messages are plain text. Subjects, attachments and HTML bodies are not handled yet. In Gmail, the subject line and every other header stay visible to Google.
 - The Gmail page decides where the extension's frames appear and can cover or imitate them, though it cannot read them.
@@ -264,9 +272,12 @@ tests/
   keySession.test.ts
   pgp.test.ts
   recipientsAndSigners.test.ts
+  securityRegressions.test.ts
 ```
 
 ## Next Milestones
+
+The [roadmap](ROADMAP.md) sets the order. These smaller items are not scheduled yet:
 
 - PGP/MIME (RFC 3156) with protected headers, so subjects and attachments are covered.
 - Key discovery through WKD.
