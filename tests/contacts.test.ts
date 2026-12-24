@@ -320,7 +320,7 @@ describe("persistent OpenPGP contacts and trust", () => {
 
 async function writeRaw(factory: IDBFactory, record: unknown): Promise<void> {
   const database = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = factory.open(CONTACT_DATABASE_NAME, 1);
+    const request = factory.open(CONTACT_DATABASE_NAME);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });

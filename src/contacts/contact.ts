@@ -6,7 +6,10 @@ import {
   type ParsedPublicKey
 } from "../pgp/keys";
 
-/** "revoked" means the owner withdrew this key; it cannot be verified again. */
+/**
+ * "revoked" means the owner withdrew the key, or this address from the key. It cannot be
+ * verified again for this address.
+ */
 export type ContactTrustStatus = "unverified" | "verified" | "changed" | "revoked";
 
 /** History is capped so a contact record cannot grow without bound. */
@@ -70,6 +73,25 @@ export function getPreviouslyVerifiedKeys(contact: Contact): ContactKeyChange[] 
     latest.set(change.previousFingerprint, change);
   }
   return [...latest.values()].filter((change) => change.previousVerifiedAt !== null).reverse();
+}
+
+/**
+ * Applies revocations recorded for a key anywhere, whichever contact they arrived through:
+ * the contact no longer vouches for or receives anything with that key.
+ */
+export function withRevocations(contact: Contact, revoked: ReadonlySet<string>): Contact {
+  const { key } = contact;
+  const current = revoked.has(key.fingerprint);
+  if (!current && !key.changes.some((change) => revoked.has(change.previousFingerprint))) return contact;
+  return {
+    ...contact,
+    key: {
+      ...key,
+      ...(current ? { status: "revoked" as const, verifiedAt: null } : {}),
+      changes: key.changes.map((change) =>
+        revoked.has(change.previousFingerprint) ? { ...change, previousVerifiedAt: null } : change)
+    }
+  };
 }
 
 export function normalizeEmail(email: string): string {

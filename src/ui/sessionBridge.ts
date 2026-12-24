@@ -1,26 +1,56 @@
 import type { UnlockedIdentity } from "../pgp/identityVault";
 
+/** What another page did to the shared identity. */
+export type SessionChange =
+  | { locked: true }
+  /** `sameKeys` is true when the identity that was already unlocked was only saved again. */
+  | { locked: false; fingerprint: string; sameKeys: boolean };
+
+/** Marks when an unlock began. It can be shared only if nobody has locked since. */
+export type UnlockAttempt = string | undefined;
+
+export class LockedMeanwhileError extends Error {
+  constructor() {
+    super("Gmail E2EE was locked in another window meanwhile. Unlock it again to continue.");
+    this.name = "LockedMeanwhileError";
+  }
+}
+
 /**
  * Shares the unlocked identity with other pages of the same app. The web demo keeps it
  * in this page's memory only; the browser extension stores it in memory-only session
  * storage so the popup, key manager and Gmail frames lock and unlock together.
  */
 export interface SessionBridge {
+  /** False when the identity lives in this page only, so there is nothing to compare it with. */
+  readonly shared: boolean;
   load(): Promise<UnlockedIdentity | undefined>;
-  save(identity: UnlockedIdentity): Promise<void>;
+  /** Call before the slow part of an unlock, and pass the result to `save`. */
+  beginUnlock(): Promise<UnlockAttempt>;
+  /**
+   * Shares an identity. Refuses with LockedMeanwhileError if the user locked since `attempt`.
+   * `assertCurrent` must throw if the identity's vault is no longer the saved one; no other
+   * page can lock or share an identity between that check and the write.
+   */
+  save(identity: UnlockedIdentity, attempt: UnlockAttempt, assertCurrent: () => Promise<void>): Promise<void>;
   clear(): Promise<void>;
-  /** Calls `listener` when another page unlocks or locks. */
-  subscribe(listener: () => void): void;
+  /** Calls `listener` when any page unlocks, locks or switches the identity. */
+  subscribe(listener: (change: SessionChange) => void): void;
   /** Tells other pages that saved contacts changed, so anything they decided from them is checked again. */
   announceContactsChanged(): Promise<void>;
+  /** Calls `listener` when another page has changed the saved contacts. */
+  subscribeContacts(listener: () => void): void;
 }
 
 const memoryOnly: SessionBridge = {
+  shared: false,
   load: async () => undefined,
-  save: async () => undefined,
+  beginUnlock: async () => undefined,
+  save: async (_identity, _attempt, assertCurrent) => assertCurrent(),
   clear: async () => undefined,
   subscribe: () => undefined,
-  announceContactsChanged: async () => undefined
+  announceContactsChanged: async () => undefined,
+  subscribeContacts: () => undefined
 };
 
 let bridge: SessionBridge = memoryOnly;

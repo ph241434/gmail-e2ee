@@ -171,6 +171,17 @@ export function releaseIdentity(identity: UnlockedIdentity | undefined): void {
   [identity.privateKey, ...identity.retiredKeys].forEach(clearPrivateKey);
 }
 
+/** True when both hold the same keys with the same public details, addresses and expiry included. */
+export function isSameIdentity(left: UnlockedIdentity, right: UnlockedIdentity): boolean {
+  return left.publicKey.armoredKey === right.publicKey.armoredKey && left.retiredKeys.length === right.retiredKeys.length &&
+    left.retiredKeys.every((key, index) => key.getFingerprint() === right.retiredKeys[index].getFingerprint());
+}
+
+/** True for the identity that had this key, including after it was rotated. */
+export function hasOwnKey(identity: UnlockedIdentity, fingerprint: string): boolean {
+  return getDecryptionKeys(identity).some((key) => normalizeFingerprint(key.getFingerprint()) === fingerprint);
+}
+
 /** Every key that may decrypt mail for this identity: the current key first, then retired ones. */
 export function getDecryptionKeys(identity: UnlockedIdentity): openpgp.PrivateKey[] {
   return [identity.privateKey, ...identity.retiredKeys];

@@ -167,6 +167,8 @@ describe("contact trust", () => {
 
     const updated = await store.updateKey(contact.id, contact.revision, forged.armor());
     expect(updated.key.status).toBe("verified");
+    expect(await store.isRevoked(contact.key.fingerprint)).toBe(false);
+    expect((await signerKeys((await store.list())[0])).map((key) => key.getFingerprint())).toEqual([alice.getFingerprint()]);
   });
 
   test("a withdrawn verification does not return when the key is replaced again", async () => {
@@ -223,9 +225,11 @@ describe("vault and backup", () => {
     identity.retiredKeys = await Promise.all(
       Array.from({ length: IDENTITY_VAULT_MAX_RETIRED_KEYS }, () => generateIdentityKey(ALICE)));
     const vault = await sealIdentity(identity, PASSPHRASE);
+    const before = getDecryptionKeys(identity).map((key) => key.getFingerprint());
     await expect(rotateIdentityVault(vault, PASSPHRASE)).rejects.toBeInstanceOf(RetiredKeyLimitError);
     const rotated = await rotateIdentityVault(vault, PASSPHRASE, { dropOldestRetiredKey: true });
-    expect(rotated.identity.retiredKeys).toHaveLength(IDENTITY_VAULT_MAX_RETIRED_KEYS);
+    // Only the oldest is gone; every other key, the one just replaced included, is still there in order.
+    expect(rotated.identity.retiredKeys.map((key) => key.getFingerprint())).toEqual(before.slice(0, IDENTITY_VAULT_MAX_RETIRED_KEYS));
   });
 
   test("a backup with a private key in its public-key field is refused", async () => {

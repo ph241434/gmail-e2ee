@@ -269,7 +269,7 @@ window.addEventListener("message", (event) => {
       // The frame still holds the message, so it is removed only once the text is in place.
       if (frame.compose.insert(message.armored)) frame.compose.close();
       else {
-        const failed: PageToFrameMessage = { type: "gmail-e2ee:insert-failed", frameId: message.frameId };
+        const failed: PageToFrameMessage = { type: "gmail-e2ee:insert-failed", frameId: message.frameId, attempt: message.attempt };
         frame.iframe.contentWindow?.postMessage(failed, EXTENSION_ORIGIN);
       }
       break;

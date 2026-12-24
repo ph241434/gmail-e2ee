@@ -1,7 +1,8 @@
 import "../src/style.css";
 import "./extension.css";
-import { describeSigner, listTrustedSigners } from "../src/contacts/signers";
+import { describeSigner, listTrustedSigners, signerEmails } from "../src/contacts/signers";
 import { getDecryptionKeys, releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
+import { formatFingerprint } from "../src/pgp/keys";
 import { decryptMessage, MessageDecryptionError } from "../src/pgp/message";
 import { ContactStore } from "../src/storage/contactStorage";
 import { element, frameId, onPageMessage, openUnlockWindow, postToPage, reportHeight } from "./frame";
@@ -63,8 +64,10 @@ async function render(): Promise<void> {
     if (current !== renderCount) return;
     const signer = signers.find((candidate) => candidate.fingerprint === result.signerFingerprint)!;
     // The page's idea of the sender is only a hint; say so when it disagrees with the signature.
-    const mismatch = claimedSender && claimedSender !== signer.email
-      ? `Gmail shows this message as from ${claimedSender}, but it was signed by ${signer.email}.`
+    const mismatch = claimedSender && !signerEmails(signer).includes(claimedSender)
+      ? signer.email
+        ? `Gmail shows this message as from ${claimedSender}, but it was signed by ${signerEmails(signer).filter(Boolean).join(" or ")}.`
+        : `Gmail shows this message as from ${claimedSender}, but nothing here confirms that this key is theirs. Key ${formatFingerprint(signer.fingerprint)}.`
       : undefined;
     show({ status: `Decrypted. ${describeSigner(signer)}`, mode: "ok", text: result.text || "(empty message)", warning: mismatch });
   } catch (error) {

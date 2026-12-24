@@ -1,8 +1,8 @@
 import type * as openpgp from "openpgp";
 import { inspectContactKey, isVerifiedContactKey, normalizeContactKey, type Contact } from "../contacts/contact";
-import type { ContactLookup } from "../contacts/recipients";
+import type { ContactLookup, ContactSnapshots, ReadyRecipient } from "../contacts/recipients";
 import { contactSigners, type TrustedSigner } from "../contacts/signers";
-import { formatFingerprint, type KeyValidity } from "../pgp/keys";
+import { describeUnusableKey, formatFingerprint, type KeyValidity } from "../pgp/keys";
 import { ContactStore, type DamagedContact } from "../storage/contactStorage";
 import { markPublicKeyUnverified, markPublicKeyVerified } from "../trust/publicKeyTrust";
 import type { KeySession } from "./keySession";
@@ -77,8 +77,39 @@ export class ContactController {
   }
 
   /** Saved contacts, for resolving extra recipients by email. */
-  get lookup(): ContactLookup {
+  get lookup(): ContactLookup & ContactSnapshots {
     return this.store;
+  }
+
+  /** The key on the "Encrypt to" card, tied to the saved contact as it is now. Call after checkBeforeUse. */
+  selectedRecipient(): ReadyRecipient | undefined {
+    const { recipientPublicKey: key, recipientFingerprint: fingerprint } = this.session;
+    if (!key || !fingerprint) return undefined;
+    const { contact } = this.views.recipient;
+    const own = this.isOwnKey("recipient");
+    return {
+      key, fingerprint, own, name: contact?.name ?? "", email: contact?.email ?? "",
+      ...(contact && !own ? { contact: { id: contact.id, revision: contact.revision } } : {})
+    };
+  }
+
+  /** Follows contacts changed in another window. A card whose contact is gone or revoked is cleared or marked. */
+  async refresh(): Promise<void> {
+    await this.reloadList();
+    for (const slot of SLOTS) {
+      const { contact } = this.views[slot];
+      const fingerprint = this.fingerprint(slot);
+      if (!contact) {
+        if (fingerprint && !this.isOwnKey(slot) && await this.store.isRevoked(fingerprint)) this.setKey(slot);
+        continue;
+      }
+      const current = this.contacts.find((candidate) => candidate.id === contact.id);
+      if (this.views[slot].contact !== contact) continue;
+      // An unchanged contact is left alone, so nothing being typed on its card is lost.
+      if (!current) this.clearView(slot);
+      else if (JSON.stringify(current) !== JSON.stringify(contact)) await this.applyToBindings(current);
+    }
+    this.actions.changed();
   }
 
   /**
@@ -110,17 +141,22 @@ export class ContactController {
   async importKey(slot: BindingSlot, armoredKey: string): Promise<void> {
     const view = this.views[slot];
     if (view.contact) {
-      const { validity } = await inspectContactKey(armoredKey);
+      const before = view.contact.key;
       const updated = await this.store.updateKey(view.contact.id, view.contact.revision, armoredKey);
       await this.applyToBindings(updated, slot);
       await this.reloadList();
-      this.actions.status(validity === "revoked"
+      const withdrawn = updated.key.status === "revoked" || (updated.key.fingerprint === before.fingerprint &&
+        JSON.stringify(updated.key.changes) !== JSON.stringify(before.changes));
+      this.actions.status(withdrawn
         ? "Revocation saved. The revoked key is no longer used to encrypt or to confirm who signed a message."
         : updated.key.status === "changed"
         ? "Contact key changed. Compare the new fingerprint before using it."
         : "Contact key loaded. Its saved verification applies only to this fingerprint.");
     } else {
+      await this.store.learnRevocation(armoredKey);
       const parsed = await normalizeContactKey(armoredKey);
+      // The key may be an older copy, from before its owner revoked it.
+      if (await this.store.isRevoked(parsed.fingerprint)) throw new Error(describeUnusableKey("revoked"));
       this.setKey(slot, parsed.key, parsed.fingerprint);
       view.keyText.value = parsed.armoredKey;
       if (!this.session.isOwnKey(parsed.fingerprint)) {
@@ -157,7 +193,14 @@ export class ContactController {
 
   async checkBeforeUse(slot: BindingSlot): Promise<void> {
     const view = this.views[slot];
-    if (!view.contact || this.isOwnKey(slot)) return;
+    if (this.isOwnKey(slot)) return;
+    const fingerprint = this.fingerprint(slot);
+    if (!view.contact) {
+      if (!fingerprint || !await this.store.isRevoked(fingerprint)) return;
+      this.setKey(slot);
+      this.actions.changed();
+      throw new Error(describeUnusableKey("revoked"));
+    }
     let current: Contact;
     try {
       current = await this.store.get(view.contact.id);
@@ -252,14 +295,15 @@ export class ContactController {
     // given a new key, or deleted.
     const parsed = await inspectContactKey(contact.key.publicKeyArmored);
     view.contact = contact;
-    view.validity = parsed.validity;
+    // A withdrawal recorded elsewhere counts even if this copy of the key does not carry it.
+    view.validity = contact.key.status === "revoked" ? "revoked" : parsed.validity;
     view.select.value = contact.id;
     view.name.value = contact.name;
     view.email.value = contact.email;
     view.keyText.value = contact.key.publicKeyArmored;
     this.setKey(slot, parsed.key, parsed.fingerprint);
     // An expired key can still show who signed older mail, but nothing is encrypted to it.
-    const usable = parsed.validity === "valid" || (slot === "sender" && parsed.validity !== "revoked");
+    const usable = view.validity === "valid" || (slot === "sender" && view.validity !== "revoked");
     if (usable && contact.key.status === "verified" && contact.key.fingerprint === parsed.fingerprint) {
       const trust = slot === "recipient" ? this.session.recipientTrust : this.session.senderTrust;
       this.setTrust(slot, markPublicKeyVerified(trust!));
@@ -354,7 +398,7 @@ export class ContactController {
       view.warning.hidden = !changed && !unusable;
       view.warning.textContent = unusable
         ? view.validity === "revoked"
-          ? "The owner revoked this key. Ask for their new public key and load it below."
+          ? "The owner revoked this key, or withdrew this address from it. Ask for their new public key and load it below."
           : "This key has expired. Ask for an updated public key and load it below."
         : changed ? "Key changed. Compare this fingerprint again before use." : "";
       document.getElementById(`${slot}-key-name`)!.textContent = displayName;

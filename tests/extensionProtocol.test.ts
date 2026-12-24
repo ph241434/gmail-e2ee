@@ -80,13 +80,14 @@ describe("messages from a frame to the page", () => {
     expect(parseFrameMessage({ type: "gmail-e2ee:ready", frameId: "f1" })).toEqual({ type: "gmail-e2ee:ready", frameId: "f1" });
     expect(parseFrameMessage({ type: "gmail-e2ee:cancel", frameId: "f1", extra: 1 })).toEqual({ type: "gmail-e2ee:cancel", frameId: "f1" });
     expect(parseFrameMessage({ type: "gmail-e2ee:resize", frameId: "f1", height: 120 })).toEqual({ type: "gmail-e2ee:resize", frameId: "f1", height: 120 });
-    expect(parseFrameMessage({ type: "gmail-e2ee:encrypted", frameId: "f1", armored: CLEAN })).toEqual({ type: "gmail-e2ee:encrypted", frameId: "f1", armored: CLEAN });
+    expect(parseFrameMessage({ type: "gmail-e2ee:encrypted", frameId: "f1", attempt: 1, armored: CLEAN })).toEqual({ type: "gmail-e2ee:encrypted", frameId: "f1", attempt: 1, armored: CLEAN });
   });
 
   test("rejects malformed ones", () => {
     expect(parseFrameMessage({ type: "gmail-e2ee:resize", frameId: "f1", height: "tall" })).toBeUndefined();
     expect(parseFrameMessage({ type: "gmail-e2ee:resize", frameId: "f1", height: Number.NaN })).toBeUndefined();
-    expect(parseFrameMessage({ type: "gmail-e2ee:encrypted", frameId: "f1" })).toBeUndefined();
+    expect(parseFrameMessage({ type: "gmail-e2ee:encrypted", frameId: "f1", attempt: 1 })).toBeUndefined();
+    expect(parseFrameMessage({ type: "gmail-e2ee:encrypted", frameId: "f1", armored: CLEAN })).toBeUndefined();
     expect(parseFrameMessage({ type: "gmail-e2ee:ready" })).toBeUndefined();
     expect(parseFrameMessage({ type: "something-else", frameId: "f1" })).toBeUndefined();
   });

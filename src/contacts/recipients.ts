@@ -20,6 +20,8 @@ export interface ReadyRecipient {
   key: openpgp.PublicKey;
   /** True when the address is the user's own identity rather than a saved contact. */
   own: boolean;
+  /** The saved contact the key came from, as it was when it was read. Absent for the user's own key or an unsaved one. */
+  contact?: { id: string; revision: number };
 }
 
 export interface RecipientProblem {
@@ -35,6 +37,11 @@ export interface RecipientResolution {
 /** The slice of ContactStore this module needs. */
 export interface ContactLookup {
   findByEmail(email: string): Promise<Contact | undefined>;
+}
+
+/** What is saved right now, read in one step. */
+export interface ContactSnapshots {
+  snapshot(): Promise<{ revisions: ReadonlyMap<string, number>; revoked: ReadonlySet<string> }>;
 }
 
 /**
@@ -100,7 +107,8 @@ export async function resolveRecipients(
         continue;
       }
       resolution.ready.push({
-        email, name: contact.name, fingerprint: parsed.fingerprint, key: parsed.key, own: false
+        email, name: contact.name, fingerprint: parsed.fingerprint, key: parsed.key, own: false,
+        contact: { id: contact.id, revision: contact.revision }
       });
     }
   }
@@ -108,17 +116,15 @@ export async function resolveRecipients(
 }
 
 /**
- * Looks every recipient up again after encrypting and before the result is released.
- * Encryption takes a moment, and a verification withdrawn meanwhile must still count.
+ * Checks every recipient again after encrypting and before the result is released. All of
+ * them are compared with one snapshot, so no change can slip in between two of them. Any
+ * change to a contact counts, not only its fingerprint: the owner may have withdrawn the
+ * very subkey the message was just encrypted to.
  */
-export async function assertRecipientsUnchanged(
-  contacts: ContactLookup,
-  ready: ReadyRecipient[],
-  own?: ParsedPublicKey
-): Promise<void> {
-  const now = await resolveRecipients(contacts, ready.map((recipient) => recipient.email), own);
-  const same = now.problems.length === 0 && now.ready.length === ready.length &&
-    now.ready.every((recipient, index) => recipient.fingerprint === ready[index].fingerprint);
+export async function assertRecipientsUnchanged(contacts: ContactSnapshots, ready: ReadyRecipient[]): Promise<void> {
+  const { revisions, revoked } = await contacts.snapshot();
+  const same = ready.every(({ own, fingerprint, contact }) => own ||
+    (!revoked.has(fingerprint) && (!contact || revisions.get(contact.id) === contact.revision)));
   if (!same) throw new ContactError("A recipient's key or verification changed during encryption. Nothing was encrypted for sending; check the recipients and try again.");
 }
 

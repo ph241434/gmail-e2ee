@@ -8,6 +8,8 @@ import {
   unlockIdentityVault,
   getDecryptionKeys,
   rotateIdentityVault,
+  hasOwnKey,
+  isSameIdentity,
   releaseIdentity,
   type IdentityVault,
   type UnlockedIdentity
@@ -27,7 +29,7 @@ import {
 import { isPublicKeyVerified } from "./trust/publicKeyTrust";
 import { getVaultView, KeySession, type ActiveKeySource } from "./ui/keySession";
 import { ContactController } from "./ui/contactController";
-import { getSessionBridge } from "./ui/sessionBridge";
+import { getSessionBridge, LockedMeanwhileError, type SessionChange, type UnlockAttempt } from "./ui/sessionBridge";
 
 const TEMPORARY_IDENTITY = { name: "Temporary identity", email: "temporary@example.invalid" };
 
@@ -37,8 +39,16 @@ const session = new KeySession();
  * to replace, so a window left open cannot overwrite an identity saved in another one.
  */
 let savedVault: unknown;
-/** Counts locks and unlocks seen from other windows. */
-let sharedChanges = 0;
+/** Counts locks and switches of the shared identity. Work begun under an earlier count is discarded. */
+let generation = 0;
+/** Counts locks alone, to notice one that lands while this window is sharing an identity. */
+let locksSeen = 0;
+/** Counts changes other windows made to saved contacts. */
+let contactChanges = 0;
+/** The key the draft was written under, so a different identity never inherits it. */
+let draftWriter: string | undefined;
+/** What to catch up on once the running operation ends. */
+const pending = { identity: false, contacts: false };
 /** Counts checks of the shared lock state, so a slow one cannot undo a newer one. */
 let syncCount = 0;
 let storageReady = false;
@@ -314,19 +324,13 @@ vaultForm.addEventListener("submit", async (event) => {
     return;
   }
   await runOperation("Unlocking vault...", async () => {
+    const attempt = await getSessionBridge().beginUnlock();
     const vault = await loadIdentityVault();
     savedVault = vault;
     if (vault === undefined) throw new Error("No saved identity was found in this browser.");
     const identity = await unlockIdentityVault(vault, vaultPassphraseInput.value);
-    // Unlocking takes a moment. Never activate an identity that was replaced or deleted meanwhile.
-    const current = await loadIdentityVault();
-    if (!isSameVault(vault, current)) {
-      releaseIdentity(identity);
-      savedVault = current;
-      throw new IdentityVaultConflictError();
-    }
     const { validity } = identity.publicKey;
-    activateIdentity(identity, "vault");
+    await shareAndActivate(identity, attempt, vault);
     setStatus(validity === "valid"
       ? "Vault unlocked. Your own key is selected on both cards."
       : "Vault unlocked, but your key has expired or was revoked. You can still read earlier mail; rotate your key to send again.");
@@ -357,10 +361,10 @@ restoreBackupForm.addEventListener("submit", async (event) => {
   const replaces = savedVault;
   if (replaces !== undefined && !await confirmVaultAction("replace")) return;
   await runOperation("Restoring backup...", async () => {
+    const attempt = await getSessionBridge().beginUnlock();
     // The backup must open with its passphrase before it may replace anything.
     const restored = await restoreIdentityBackup(await file.text(), restorePassphraseInput.value);
-    await storeVault(restored.vault, replaces);
-    activateIdentity(restored.identity, "vault");
+    await storeAndActivate(restored, replaces, attempt);
     restoreFileInput.value = "";
     setStatus("Backup restored and unlocked.");
     focusVaultControl();
@@ -370,10 +374,10 @@ restoreBackupForm.addEventListener("submit", async (event) => {
 exportKeyForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (isBusy || !session.identity) return;
-  const identity = session.identity;
+  const { email } = session.identity.publicKey.primaryUser;
   await runOperation("Exporting private key...", async () => {
-    const armored = await exportPrivateKey(identity, exportPassphraseInput.value);
-    downloadText(`${identity.publicKey.primaryUser.email}-private-key.asc`, armored, "application/pgp-keys");
+    const armored = await whileUnlocked((identity) => exportPrivateKey(identity, exportPassphraseInput.value));
+    downloadText(`${email}-private-key.asc`, armored, "application/pgp-keys");
     setStatus("Private key exported. Other OpenPGP apps can import it with the passphrase you just set.");
   });
 });
@@ -384,11 +388,11 @@ importKeyForm.addEventListener("submit", async (event) => {
   const replaces = savedVault;
   if (replaces !== undefined && !await confirmVaultAction("replace")) return;
   await runOperation("Importing private key...", async () => {
+    const attempt = await getSessionBridge().beginUnlock();
     const imported = await importPrivateKey(
       importKeyTextInput.value, importKeyPassphraseInput.value, importVaultPassphraseInput.value
     );
-    await storeVault(imported.vault, replaces);
-    activateIdentity(imported.identity, "vault");
+    await storeAndActivate(imported, replaces, attempt);
     setStatus("Key imported, sealed in a new vault, and unlocked.");
     focusVaultControl();
   });
@@ -420,27 +424,28 @@ deleteVaultButton.addEventListener("click", async () => {
 encryptButton.addEventListener("click", async () => {
   if (!session.canEncrypt) return;
   await runOperation("Signing and encrypting...", async () => {
-    const changesBefore = sharedChanges;
-    await contactController.checkBeforeUse("recipient");
-    if (!session.canEncrypt || !session.identity || !session.recipientPublicKey) {
-      throw new Error("Verify the current recipient key before encryption.");
-    }
-    // Extra recipients are looked up by address and must all be verified saved contacts.
-    // If any is not, nothing is encrypted: leaving someone out silently would be worse.
-    const extras = await resolveRecipients(
-      contactController.lookup, parseAddressList(extraRecipientsInput.value), session.identity.publicKey
-    );
-    if (extras.problems.length) {
-      throw new Error(`Cannot encrypt. ${extras.problems.map(describeRecipientProblem).join(" ")}`);
-    }
-    const recipients = [session.recipientPublicKey, ...extras.ready.map((recipient) => recipient.key)];
-    extraRecipientLabels = new Map(extras.ready.flatMap((recipient) =>
+    const contactsBefore = contactChanges;
+    const { armored, extras } = await whileUnlocked(async (identity) => {
+      await contactController.checkBeforeUse("recipient");
+      const selected = contactController.selectedRecipient();
+      if (!session.canEncrypt || !selected) throw new Error("Verify the current recipient key before encryption.");
+      // Extra recipients are looked up by address and must all be verified saved contacts.
+      // If any is not, nothing is encrypted: leaving someone out silently would be worse.
+      const resolved = await resolveRecipients(
+        contactController.lookup, parseAddressList(extraRecipientsInput.value), identity.publicKey
+      );
+      if (resolved.problems.length) {
+        throw new Error(`Cannot encrypt. ${resolved.problems.map(describeRecipientProblem).join(" ")}`);
+      }
+      const recipients = [selected, ...resolved.ready];
+      const encrypted = await encryptMessage(plaintextInput.value, recipients.map(({ key }) => key), identity.privateKey);
+      // Another window may have withdrawn a verification while this was encrypting.
+      await assertRecipientsUnchanged(contactController.lookup, recipients);
+      return { armored: encrypted, extras: resolved.ready };
+    });
+    assertContactsUnchanged(contactsBefore);
+    extraRecipientLabels = new Map(extras.flatMap((recipient) =>
       getKeyIds(recipient.key).map((id): [string, string] => [id, recipient.email])));
-    const armored = await encryptMessage(plaintextInput.value, recipients, session.identity.privateKey);
-    // Another window may have withdrawn a verification while this was encrypting.
-    await contactController.checkBeforeUse("recipient");
-    await assertRecipientsUnchanged(contactController.lookup, extras.ready, session.identity?.publicKey);
-    await assertStillUnlocked(changesBefore);
     encryptedPackageInput.value = armored;
     decryptedMessageOutput.textContent = "Nothing decrypted yet";
     const count = await renderMessageRecipients();
@@ -459,12 +464,16 @@ rotateKeyForm.addEventListener("submit", async (event) => {
     ? `This vault already keeps ${IDENTITY_VAULT_MAX_RETIRED_KEYS} earlier keys. Rotating again permanently removes the oldest, and mail encrypted to it can no longer be read. Download a backup first if you may need it.`
     : "A new key replaces your current one. Your old key is kept so earlier mail stays readable, but contacts must get and verify your new public key.",
     "Rotate key")) return;
+  if (session.source !== "vault") {
+    setStatus("Your vault was locked meanwhile, so the key was not rotated.");
+    return;
+  }
   await runOperation("Rotating key...", async () => {
+    const attempt = await getSessionBridge().beginUnlock();
     const vault = await loadIdentityVault();
     if (vault === undefined) throw new Error("No saved identity was found in this browser.");
     const rotated = await rotateIdentityVault(vault, rotatePassphraseInput.value, { dropOldestRetiredKey });
-    await storeVault(rotated.vault, replaces);
-    activateIdentity(rotated.identity, "vault");
+    await storeAndActivate(rotated, replaces, attempt);
     advancedOptions.open = false;
     setStatus("Key rotated. Share your new public key; your old key still opens earlier mail.");
     focusVaultControl();
@@ -474,21 +483,31 @@ rotateKeyForm.addEventListener("submit", async (event) => {
 decryptButton.addEventListener("click", async () => {
   if (!session.canDecrypt) return;
   await runOperation("Decrypting and verifying...", async () => {
-    const changesBefore = sharedChanges;
+    // What is on screen is out of date from here on, whatever happens next.
+    decryptedMessageOutput.textContent = "Nothing decrypted yet";
+    const contactsBefore = contactChanges;
     try {
-      await contactController.checkBeforeUse("sender");
-      if (!session.canDecrypt || !session.identity || !session.senderPublicKey) {
-        throw new Error("Verify the current sender key before decryption.");
-      }
-      // Your own retired keys, and a contact's keys verified before they were replaced,
-      // still vouch for older mail.
-      const savedSigners = contactController.isOwnKey("sender")
-        ? ownSigners(session.identity)
-        : await contactController.savedSigners("sender");
-      const signerKeys = savedSigners?.map((signer) => signer.key) ?? [session.senderPublicKey];
-      const result = await decryptMessage(encryptedPackageInput.value, getDecryptionKeys(session.identity), signerKeys);
-      const signer = savedSigners?.find((candidate) => candidate.fingerprint === result.signerFingerprint);
-      await assertStillUnlocked(changesBefore);
+      const { result, signer } = await whileUnlocked(async (identity) => {
+        await contactController.checkBeforeUse("sender");
+        if (!session.canDecrypt || !session.senderPublicKey) {
+          throw new Error("Verify the current sender key before decryption.");
+        }
+        const unsavedKey = session.senderPublicKey;
+        // Your own retired keys, and a contact's keys verified before they were replaced,
+        // still vouch for older mail.
+        const savedSigners = async () => contactController.isOwnKey("sender")
+          ? ownSigners(identity)
+          : contactController.savedSigners("sender");
+        const signerKeys = (await savedSigners())?.map((candidate) => candidate.key) ?? [unsavedKey];
+        const decrypted = await decryptMessage(encryptedPackageInput.value, getDecryptionKeys(identity), signerKeys);
+        // The sender's key may have been revoked or unverified while this was decrypting.
+        await contactController.checkBeforeUse("sender");
+        const signersNow = await savedSigners();
+        const found = signersNow?.find((candidate) => candidate.fingerprint === decrypted.signerFingerprint);
+        if (signersNow && !found) throw new Error("The sender's key or verification changed, so the message is not shown.");
+        return { result: decrypted, signer: found };
+      });
+      assertContactsUnchanged(contactsBefore);
       decryptedMessageOutput.textContent = result.text || "(empty message)";
       setStatus(`${signer ? describeSigner(signer) : "Signature verified."} Key ${formatFingerprint(result.signerFingerprint)}.`);
     } catch (error) {
@@ -556,15 +575,56 @@ async function createAndSaveVault(name: HTMLInputElement, email: HTMLInputElemen
   const replaces = savedVault;
   if (replaces !== undefined && !await confirmVaultAction("replace")) return;
   await runOperation("Creating identity and encrypted vault...", async () => {
+    const attempt = await getSessionBridge().beginUnlock();
     const created = await createIdentityVault({ name: name.value, email: email.value }, passphrase.value);
-    await storeVault(created.vault, replaces);
-    activateIdentity(created.identity, "vault");
+    await storeAndActivate(created, replaces, attempt);
     advancedOptions.open = false;
     name.value = "";
     email.value = "";
     setStatus("Identity saved and unlocked. Share your public key and fingerprint with contacts.");
     focusVaultControl();
   });
+}
+
+/** Saves a new vault over `replaces`, then shares its identity unless the user locked since `attempt`. */
+async function storeAndActivate(
+  { vault, identity }: { vault: IdentityVault; identity: UnlockedIdentity },
+  replaces: unknown,
+  attempt: UnlockAttempt
+): Promise<void> {
+  try {
+    await storeVault(vault, replaces);
+  } catch (error) {
+    releaseIdentity(identity);
+    throw error;
+  }
+  try {
+    await shareAndActivate(identity, attempt, vault);
+  } catch (error) {
+    if (!(error instanceof LockedMeanwhileError)) throw error;
+    // The identity it replaced must not stay usable here either.
+    lockHere();
+    throw new Error("Your identity is saved. Gmail E2EE was locked in another window meanwhile, so unlock it to continue.");
+  }
+}
+
+/** Shares an identity from `vault` with the app's other pages, and makes it active here only if that succeeded. */
+async function shareAndActivate(identity: UnlockedIdentity, attempt: UnlockAttempt, vault: unknown): Promise<void> {
+  const locksBefore = locksSeen;
+  try {
+    await getSessionBridge().save(identity, attempt, async () => {
+      // Unlocking takes a moment. Never share an identity that was replaced or deleted meanwhile.
+      const current = await loadIdentityVault();
+      if (isSameVault(vault, current)) return;
+      savedVault = current;
+      throw new IdentityVaultConflictError();
+    });
+    if (locksSeen !== locksBefore) throw new LockedMeanwhileError();
+  } catch (error) {
+    releaseIdentity(identity);
+    throw error;
+  }
+  activateIdentity(identity, "vault");
 }
 
 /** Saves a vault over `replaces`: the one that was saved when the user agreed to replace it. */
@@ -606,16 +666,17 @@ function confirmAction(title: string, message: string, label = "Delete contact")
 }
 
 /**
- * Makes an identity active on this page. Unless `share` is false, a saved identity is
- * also shared with the app's other pages; a temporary one never is, and locks them.
+ * Makes an identity active on this page. A saved identity has been shared with the app's
+ * other pages first; a temporary one never is, and locks them.
  */
-function activateIdentity(identity: UnlockedIdentity, source: ActiveKeySource, share = true): void {
+function activateIdentity(identity: UnlockedIdentity, source: ActiveKeySource): void {
   session.activate(identity, source);
-  if (share) {
-    const bridge = getSessionBridge();
-    void (source === "vault" ? bridge.save(identity) : bridge.clear())
-      .catch(() => setStatus("Unlocked here, but other windows could not be updated."));
+  if (source === "ephemeral") {
+    void getSessionBridge().clear().catch(() => setStatus("Temporary identity ready, but other windows could not be locked."));
   }
+  // The draft belongs to whoever wrote it. Rotating a key does not change who that is.
+  if (draftWriter && !hasOwnKey(identity, draftWriter)) clearDraft();
+  draftWriter = identity.publicKey.fingerprint;
   contactController.resetBindings();
   for (const card of cards) card.keyInput.value = identity.publicKey.armoredKey;
   encryptedPackageInput.value = "";
@@ -625,11 +686,18 @@ function activateIdentity(identity: UnlockedIdentity, source: ActiveKeySource, s
   renderControls();
 }
 
+function clearDraft(): void {
+  draftWriter = undefined;
+  plaintextInput.value = "";
+  extraRecipientsInput.value = "";
+  extraRecipientLabels = new Map();
+}
+
 function clearActiveKeys(share = true): void {
   session.clear();
   if (share) void getSessionBridge().clear().catch(() => setStatus("Locked here, but other windows could not be updated."));
   contactController.resetBindings();
-  plaintextInput.value = "";
+  clearDraft();
   encryptedPackageInput.value = "";
   messageRecipients.textContent = "No message";
   decryptedMessageOutput.textContent = "Nothing decrypted yet";
@@ -638,6 +706,14 @@ function clearActiveKeys(share = true): void {
   document.querySelectorAll<HTMLDetailsElement>("details").forEach((details) => { details.open = false; });
   renderTrust();
   renderControls();
+}
+
+/** Locks this window because the shared identity is locked. Runs at once, even during an operation. */
+function lockHere(): void {
+  if (session.source !== "vault") return;
+  generation += 1;
+  clearActiveKeys(false);
+  setStatus("Locked from another window.");
 }
 
 /** Shows who a message is encrypted to and returns how many keys that is. */
@@ -742,6 +818,8 @@ async function runOperation(message: string, action: () => Promise<void>): Promi
     clearSecretInputs();
     isBusy = false;
     renderControls();
+    if (pending.identity) void syncSharedIdentity();
+    if (pending.contacts) void refreshContacts();
   }
 }
 
@@ -803,19 +881,79 @@ async function initializeVault(): Promise<void> {
   }
   renderControls();
   await syncSharedIdentity();
-  getSessionBridge().subscribe(() => {
-    sharedChanges += 1;
+}
+
+/** Subscribed before anything is read, so no lock can fall between the first check and the listener. */
+function followOtherWindows(): void {
+  getSessionBridge().subscribe((change: SessionChange) => {
+    if (change.locked) {
+      locksSeen += 1;
+      generation += 1;
+      lockHere();
+    } else if (!change.sameKeys && change.fingerprint !== session.ownFingerprint) {
+      generation += 1;
+    }
     void syncSharedIdentity();
+  });
+  getSessionBridge().subscribeContacts(() => {
+    contactChanges += 1;
+    // Whoever this was attributed to may no longer be verified.
+    if (decryptedMessageOutput.textContent !== "Nothing decrypted yet") {
+      decryptedMessageOutput.textContent = "Nothing decrypted yet";
+      setStatus("Saved contacts changed in another window. Decrypt the message again to check its sender.");
+    }
+    void refreshContacts();
   });
 }
 
-/** Discards the result of an operation if another window locked or switched the identity while it ran. */
-async function assertStillUnlocked(changesBefore: number): Promise<void> {
-  if (session.source !== "vault" || sharedChanges === changesBefore) return;
-  const shared = await getSessionBridge().load();
-  const same = shared?.publicKey.fingerprint === session.ownFingerprint;
-  releaseIdentity(shared);
-  if (!same) throw new Error("Your identity was locked or changed in another window, so the result was discarded.");
+async function refreshContacts(): Promise<void> {
+  pending.contacts = isBusy;
+  if (isBusy) return;
+  await contactController.refresh().catch((error: unknown) => setStatus(formatError(error)));
+}
+
+function assertContactsUnchanged(changesBefore: number): void {
+  if (contactChanges !== changesBefore) {
+    throw new Error("Saved contacts changed in another window meanwhile, so the result was discarded. Try again.");
+  }
+}
+
+class IdentityChangedError extends Error {
+  constructor() {
+    super("Your identity was locked or changed in another window, so the result was discarded.");
+    this.name = "IdentityChangedError";
+  }
+}
+
+/**
+ * Runs work that uses the active identity. A saved identity must still be unlocked for the
+ * whole app both before the work starts and once it ends; otherwise its result is discarded.
+ */
+async function whileUnlocked<T>(work: (identity: UnlockedIdentity) => Promise<T>): Promise<T> {
+  const { identity, source } = session;
+  if (!identity) throw new Error("Unlock your identity first.");
+  const started = generation;
+  const assertCurrent = async () => {
+    if (source === "vault" && getSessionBridge().shared) {
+      const shared = await getSessionBridge().load().catch(() => undefined);
+      const same = shared?.publicKey.fingerprint === identity.publicKey.fingerprint;
+      releaseIdentity(shared);
+      if (!shared) lockHere();
+      if (!same) throw new IdentityChangedError();
+    }
+    if (session.identity !== identity || (source === "vault" && generation !== started)) throw new IdentityChangedError();
+  };
+  await assertCurrent();
+  let result: T;
+  try {
+    result = await work(identity);
+  } catch (error) {
+    // A lock wipes the key in the middle of the work, which can fail in any way.
+    if (session.identity !== identity) throw new IdentityChangedError();
+    throw error;
+  }
+  await assertCurrent();
+  return result;
 }
 
 /**
@@ -824,43 +962,46 @@ async function assertStillUnlocked(changesBefore: number): Promise<void> {
  */
 async function syncSharedIdentity(): Promise<void> {
   const current = ++syncCount;
-  if (isBusy) {
-    setTimeout(() => void syncSharedIdentity(), 500);
-    return;
-  }
+  pending.identity = false;
   let shared: UnlockedIdentity | undefined;
   try {
     shared = await getSessionBridge().load();
-    // The other window may also have created, replaced or deleted the saved vault.
-    if (storageReady) savedVault = await loadIdentityVault();
   } catch {
-    releaseIdentity(shared);
-    return;
+    // An unreadable session counts as locked.
   }
   // A lock or unlock that happened meanwhile has its own, newer call.
   if (current !== syncCount) {
     releaseIdentity(shared);
     return;
   }
-  const active = session.source === "vault" ? session.identity : undefined;
-  if (!shared) {
-    if (active) {
-      clearActiveKeys(false);
-      setStatus("Locked from another window.");
-    } else renderControls();
+  // Before anything else, and whatever else fails.
+  if (!shared && getSessionBridge().shared) lockHere();
+  if (isBusy) {
+    pending.identity = true;
+    releaseIdentity(shared);
     return;
   }
-  const unchanged = active?.publicKey.fingerprint === shared.publicKey.fingerprint &&
-    active.retiredKeys.length === shared.retiredKeys.length;
-  if (unchanged || session.source === "ephemeral") {
+  if (storageReady) {
+    // The other window may also have created, replaced or deleted the saved vault.
+    const vault = await loadIdentityVault().catch(() => savedVault);
+    if (current !== syncCount || isBusy) {
+      pending.identity ||= isBusy;
+      releaseIdentity(shared);
+      return;
+    }
+    savedVault = vault;
+  }
+  const active = session.source === "vault" ? session.identity : undefined;
+  if (!shared || session.source === "ephemeral" || (active && isSameIdentity(active, shared))) {
     renderControls();
     releaseIdentity(shared);
     return;
   }
-  activateIdentity(shared, "vault", false);
+  activateIdentity(shared, "vault");
   setStatus("Unlocked from another window.");
 }
 
+followOtherWindows();
 renderTrust();
 void initializeVault();
 void contactController.initialize().catch((error: unknown) => setStatus(formatError(error)));

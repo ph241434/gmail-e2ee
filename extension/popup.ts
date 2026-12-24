@@ -4,10 +4,11 @@ import { releaseIdentity, unlockIdentityVault, type UnlockedIdentity } from "../
 import { formatFingerprint } from "../src/pgp/keys";
 import { IdentityVaultConflictError, isSameVault, loadIdentityVault } from "../src/storage/identityVaultStorage";
 import {
+  beginUnlock,
   clearUnlockedIdentity,
   loadUnlockedIdentity,
   onUnlockedIdentityChanged,
-  saveUnlockedIdentity
+  publishUnlockedIdentity
 } from "./session";
 
 // The popup is drawn by Chrome itself, so it is the safe place to type the vault
@@ -35,12 +36,14 @@ unlockForm.addEventListener("submit", async (event) => {
   message.textContent = "Unlocking...";
   let identity: UnlockedIdentity | undefined;
   try {
+    const attempt = await beginUnlock();
     const vault = await loadIdentityVault();
     if (vault === undefined) throw new Error("No saved identity. Open the key manager to create one.");
     identity = await unlockIdentityVault(vault, passphraseInput.value);
-    // Unlocking takes a moment. Never share an identity that was replaced or deleted meanwhile.
-    if (!isSameVault(vault, await loadIdentityVault())) throw new IdentityVaultConflictError();
-    await saveUnlockedIdentity(identity);
+    // Unlocking takes a moment. Never share an identity that was locked, replaced or deleted meanwhile.
+    await publishUnlockedIdentity(identity, attempt, async () => {
+      if (!isSameVault(vault, await loadIdentityVault())) throw new IdentityVaultConflictError();
+    });
     message.textContent = "Unlocked.";
   } catch (error) {
     message.textContent = error instanceof Error ? error.message : "Unable to unlock.";

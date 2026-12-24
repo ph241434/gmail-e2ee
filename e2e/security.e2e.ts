@@ -46,6 +46,14 @@ test("a draft is kept across a lock and a rotation, and cleared for a different 
   await manager.locator("#confirm-vault-action").click();
   await expect(manager.locator("#operation-status")).toContainText("Key rotated");
   await expect(frame.locator("#compose-text")).toHaveValue("written by First");
+  await manager.locator("#vault-action").click();
+  await expect(frame.locator("#compose-unlock")).toBeVisible();
+  await expect(frame.locator("#compose-text")).toBeHidden();
+  await manager.locator("#vault-passphrase").fill(PASSPHRASE);
+  await manager.locator("#vault-action").click();
+  await expect(frame.locator("#compose-text")).toBeVisible();
+  await expect(frame.locator("#compose-text")).toHaveValue("written by First");
+  await expect(frame.locator("#compose-recipients")).toHaveValue(ME);
 
   if (!await manager.locator("#replace-name").isVisible()) await manager.locator("#advanced-key-options > summary").click();
   await manager.locator("#replace-name").fill("Second");
@@ -55,6 +63,7 @@ test("a draft is kept across a lock and a rotation, and cleared for a different 
   await manager.locator("#confirm-vault-action").click();
   await expect(frame.locator("#compose-status")).toHaveText("Signing as second@example.test.");
   await expect(frame.locator("#compose-text")).toHaveValue("");
+  await expect(frame.locator("#compose-recipients")).toHaveValue("");
   await expect(frame.locator("#compose-problems")).toContainText("a different identity was unlocked");
 });
 

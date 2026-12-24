@@ -36,6 +36,8 @@ export interface ParsedPublicKey {
   fingerprint: string;
   emails: string[];
   primaryUser: IdentityDetails;
+  /** False when no user ID carries a valid self-signature, for example because the owner withdrew them all. */
+  hasIdentity: boolean;
   /** Whether the key may be used for new mail. Keys from parsePublicKey are always "valid". */
   validity: KeyValidity;
 }
@@ -96,6 +98,9 @@ export function describeUnusableKey(validity: Exclude<KeyValidity, "valid">): st
 }
 
 function requireUsable(parsed: ParsedPublicKey): ParsedPublicKey {
+  if (parsed.validity !== "valid" && !parsed.hasIdentity) {
+    throw new OpenPgpKeyError("This public key is revoked, expired, or has no valid self-signature.");
+  }
   if (parsed.validity !== "valid") throw new OpenPgpKeyError(describeUnusableKey(parsed.validity));
   return parsed;
 }
@@ -122,11 +127,49 @@ export async function mergePublicKeys(saved: ParsedPublicKey, incoming: ParsedPu
   return inspectPublicKey(await saved.key.update(incoming.key, new Date(), fullConfig()));
 }
 
-/** Describes a key whatever its validity. Throws only if no user ID is signed by the key itself. */
+/** The proof that a key's owner revoked it, and the saved copy of that key with the proof added, if there is one. */
+export interface Revocation {
+  fingerprint: string;
+  updatedKey?: string;
+}
+
+/**
+ * Reads a revocation in any of the forms owners publish: a revoked copy of the key, with or
+ * without its user IDs, or a separate revocation certificate for one of `savedKeys`. Only
+ * the key's own valid signature counts. Returns undefined for everything else.
+ */
+export async function readRevocation(armored: string, savedKeys: string[] = []): Promise<Revocation | undefined> {
+  const saved = await Promise.all(savedKeys.map((armoredKey) => openpgp.readKey({ armoredKey, config: OPENPGP_CONFIG })));
+  let key: openpgp.Key | undefined;
+  try {
+    key = await openpgp.readKey({ armoredKey: armored.trim(), config: OPENPGP_CONFIG });
+  } catch {
+    // A certificate is a bare signature, not a key.
+  }
+  if (key) {
+    if (key.isPrivate() || !await key.isRevoked(undefined, undefined, new Date(), fullConfig())) return undefined;
+    const fingerprint = normalizeFingerprint(key.getFingerprint());
+    const match = saved.find((candidate) => normalizeFingerprint(candidate.getFingerprint()) === fingerprint);
+    return { fingerprint, updatedKey: match && (await match.update(key, new Date(), fullConfig())).armor(fullConfig()) };
+  }
+  for (const candidate of saved) {
+    try {
+      const { publicKey } = await openpgp.revokeKey({
+        key: candidate as unknown as openpgp.PrivateKey, revocationCertificate: armored.trim(), format: "object", config: OPENPGP_CONFIG
+      });
+      return { fingerprint: normalizeFingerprint(publicKey.getFingerprint()), updatedKey: publicKey.armor(fullConfig()) };
+    } catch {
+      // Not a certificate, or not for this key.
+    }
+  }
+  return undefined;
+}
+
+/** Describes a key whatever its validity, even if its owner has withdrawn every address on it. */
 export async function inspectPublicKey(key: openpgp.PublicKey): Promise<ParsedPublicKey> {
   const publicKey = key.isPrivate() ? key.toPublic() : key;
   const validity = await checkValidity(publicKey);
-  let primary: Awaited<ReturnType<openpgp.PublicKey["getPrimaryUser"]>>;
+  let primary: Awaited<ReturnType<openpgp.PublicKey["getPrimaryUser"]>> | undefined;
   try {
     primary = await publicKey.getPrimaryUser(undefined, undefined, fullConfig())
       // A key that is no longer usable may have no current user ID. Ignoring dates still
@@ -136,7 +179,7 @@ export async function inspectPublicKey(key: openpgp.PublicKey): Promise<ParsedPu
         return publicKey.getPrimaryUser(null as unknown as undefined, undefined, fullConfig());
       });
   } catch {
-    throw new OpenPgpKeyError("This public key is revoked, expired, or has no valid self-signature.");
+    // Nobody can be named. Such a key is never usable, but a saved one must stay readable.
   }
   // Anyone can append a user ID packet to someone else's key, so count only addresses
   // carrying a valid, unrevoked self-signature from the key owner.
@@ -149,11 +192,12 @@ export async function inspectPublicKey(key: openpgp.PublicKey): Promise<ParsedPu
     key: publicKey,
     armoredKey: publicKey.armor(fullConfig()),
     fingerprint: normalizeFingerprint(publicKey.getFingerprint()),
-    validity,
+    validity: primary || validity !== "valid" ? validity : "unusable",
+    hasIdentity: primary !== undefined,
     emails: [...new Set(emails)],
     primaryUser: {
-      name: primary.user.userID?.name ?? "",
-      email: primary.user.userID?.email?.toLowerCase() ?? ""
+      name: primary?.user.userID?.name ?? "",
+      email: primary?.user.userID?.email?.toLowerCase() ?? ""
     }
   };
 }

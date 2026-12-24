@@ -8,14 +8,25 @@ import {
   normalizeContactKey,
   parseContact,
   validateContactKeyMaterial,
+  withRevocations,
   type Contact,
   type ContactTrustStatus
 } from "../contacts/contact";
-import { describeUnusableKey, mergePublicKeys, type ParsedPublicKey } from "../pgp/keys";
+import { describeUnusableKey, mergePublicKeys, readRevocation, type ParsedPublicKey, type Revocation } from "../pgp/keys";
 
 // Version 2 contacts hold OpenPGP keys; the RSA prototype's "gmail-e2ee-contacts" database is left untouched.
 export const CONTACT_DATABASE_NAME = "gmail-e2ee-openpgp-contacts";
 const STORE_NAME = "contacts";
+/** Fingerprints of keys whose owners revoked them. Kept apart from contacts, whose history is limited and which can be deleted. */
+const REVOKED_STORE_NAME = "revoked-keys";
+const DATABASE_VERSION = 2;
+
+/** What is saved at one moment, read in one step, for checking that nothing changed since. */
+export interface ContactSnapshot {
+  /** Revision of every contact, by ID. Every change to a contact raises it. */
+  revisions: ReadonlyMap<string, number>;
+  revoked: ReadonlySet<string>;
+}
 
 export class ContactConflictError extends ContactError {
   constructor() {
@@ -34,13 +45,17 @@ function withoutVerification(status: ContactTrustStatus): ContactTrustStatus {
   return status === "changed" || status === "revoked" ? status : "unverified";
 }
 
+async function readContact(record: unknown, revoked: ReadonlySet<string>): Promise<Contact> {
+  return validateContactKeyMaterial(withRevocations(parseContact(record), revoked));
+}
+
 export class ContactStore {
   /** `onChanged` runs after each successful write: a new, edited, verified, unverified or deleted contact. */
   constructor(private readonly factory: IDBFactory = indexedDB, private readonly onChanged?: () => void) {}
 
   async list(): Promise<Contact[]> {
-    const records = await this.read((store) => store.getAll());
-    const contacts = await Promise.all(records.map((record: unknown) => validateContactKeyMaterial(parseContact(record))));
+    const { result, revoked } = await this.read((store) => store.getAll());
+    const contacts = await Promise.all(result.map((record: unknown) => readContact(record, revoked)));
     return contacts.sort((left, right) => left.name.localeCompare(right.name) || left.email.localeCompare(right.email));
   }
 
@@ -50,12 +65,12 @@ export class ContactStore {
    * reading mail from everyone else.
    */
   async listReadable(): Promise<{ contacts: Contact[]; damaged: DamagedContact[] }> {
-    const records: unknown[] = await this.read((store) => store.getAll());
+    const { result: records, revoked } = await this.read<unknown[]>((store) => store.getAll());
     const contacts: Contact[] = [];
     const damaged: DamagedContact[] = [];
     await Promise.all(records.map(async (record) => {
       try {
-        contacts.push(await validateContactKeyMaterial(parseContact(record)));
+        contacts.push(await readContact(record, revoked));
       } catch {
         const { id, email } = record as { id: string; email?: unknown };
         damaged.push({ id, label: typeof email === "string" && email ? email.slice(0, 254) : "unknown address" });
@@ -73,20 +88,43 @@ export class ContactStore {
   }
 
   async get(id: string): Promise<Contact> {
-    const record = await this.read((store) => store.get(id));
-    if (record === undefined) throw new ContactError("This contact no longer exists. Select another contact.");
-    return validateContactKeyMaterial(parseContact(record));
+    const { result, revoked } = await this.read<unknown>((store) => store.get(id));
+    if (result === undefined) throw new ContactError("This contact no longer exists. Select another contact.");
+    return readContact(result, revoked);
   }
 
   /** Looks a contact up by address. Returns undefined when nobody is saved under it. */
   async findByEmail(email: string): Promise<Contact | undefined> {
-    const record = await this.read((store) => store.index("email").get(normalizeEmail(email)));
-    return record === undefined ? undefined : validateContactKeyMaterial(parseContact(record));
+    const { result, revoked } = await this.read<unknown>((store) => store.index("email").get(normalizeEmail(email)));
+    return result === undefined ? undefined : readContact(result, revoked);
+  }
+
+  /** True if the key's owner revoked it, whichever contact or card that was learned through. */
+  async isRevoked(fingerprint: string): Promise<boolean> {
+    return (await this.read((store) => store.count())).revoked.has(fingerprint);
+  }
+
+  async snapshot(): Promise<ContactSnapshot> {
+    const { result, revoked } = await this.read<{ id: string; revision: number }[]>((store) => store.getAll());
+    return { revisions: new Map(result.map(({ id, revision }) => [id, revision])), revoked };
+  }
+
+  /** Records a revoked key even if no contact uses it, so an older copy of it is refused later. */
+  async learnRevocation(armoredKey: string): Promise<boolean> {
+    const revocation = await readRevocation(armoredKey);
+    if (revocation) await this.saveRevokedFingerprint(revocation.fingerprint);
+    return revocation !== undefined;
+  }
+
+  private async saveRevokedFingerprint(fingerprint: string): Promise<void> {
+    if (!await this.isRevoked(fingerprint)) await this.write(undefined, null, () => undefined, fingerprint);
   }
 
   async create(name: string, email: string, armoredKey: string): Promise<Contact> {
     const details = normalizeContactDetails(name, email);
+    await this.learnRevocation(armoredKey);
     const key = await normalizeContactKey(armoredKey);
+    if (await this.isRevoked(key.fingerprint)) throw new ContactError(describeUnusableKey("revoked"));
     assertKeyMatchesEmail(key, details.email);
     const now = new Date().toISOString();
     const contact: Contact = {
@@ -103,29 +141,39 @@ export class ContactStore {
 
   async updateKey(id: string, revision: number, armoredKey: string): Promise<Contact> {
     const contact = await this.current(id, revision);
-    let normalized = await inspectContactKey(armoredKey);
     const previous = contact.key;
     const now = new Date().toISOString();
+    // Looked for first: a revocation need not hold a key that could be used or named.
+    const revocation = await readRevocation(armoredKey, [
+      previous.publicKeyArmored, ...previous.changes.map((change) => change.previousPublicKeyArmored)
+    ]);
+    if (revocation) return this.saveRevocation(contact, revocation, now);
+    let normalized = await inspectContactKey(armoredKey);
     if (previous.fingerprint === normalized.fingerprint) {
       return this.updateSameKey(contact, normalized, now);
     }
     // For a key this contact used before, count what was already known about it, so an older
-    // copy cannot bring back a key its owner has revoked.
+    // copy cannot bring back a key or an address its owner has withdrawn.
     const known = previous.changes.filter((change) => change.previousFingerprint === normalized.fingerprint);
+    const revoked = await this.isRevoked(normalized.fingerprint);
+    let changes = previous.changes;
     for (const change of known) {
-      normalized = await mergePublicKeys(await inspectContactKey(change.previousPublicKeyArmored), normalized);
+      const saved = await inspectContactKey(change.previousPublicKeyArmored);
+      normalized = await mergePublicKeys(saved, normalized);
+      const owner = change.previousEmail ?? contact.email;
+      if (revoked || normalized.validity === "revoked" || (saved.emails.includes(owner) && !normalized.emails.includes(owner))) {
+        // The owner withdrew a key this contact has already moved on from: it stops vouching for older mail.
+        changes = changes.map((entry) => entry === change
+          ? { ...entry, previousPublicKeyArmored: normalized.armoredKey, previousVerifiedAt: null } : entry);
+      }
     }
-    if (normalized.validity === "revoked" && known.length) {
-      // The owner revoked a key this contact has already moved on from: it stops vouching for older mail.
-      const updated: Contact = {
-        ...contact, revision: revision + 1, updatedAt: now,
-        key: { ...previous, changes: previous.changes.map((change) =>
-          change.previousFingerprint === normalized.fingerprint
-            ? { ...change, previousPublicKeyArmored: normalized.armoredKey, previousVerifiedAt: null } : change) }
-      };
+    if (known.length && (revoked || normalized.validity === "revoked" ||
+        (changes !== previous.changes && !normalized.emails.includes(contact.email)))) {
+      const updated: Contact = { ...contact, revision: revision + 1, updatedAt: now, key: { ...previous, changes } };
       await this.write(id, revision, () => updated);
       return updated;
     }
+    if (revoked) throw new ContactError(describeUnusableKey("revoked"));
     if (normalized.validity !== "valid") throw new ContactError(describeUnusableKey(normalized.validity));
     assertKeyMatchesEmail(normalized, contact.email);
     const updated: Contact = {
@@ -134,7 +182,7 @@ export class ContactStore {
         publicKeyArmored: normalized.armoredKey, fingerprint: normalized.fingerprint,
         status: "changed", firstSeenAt: now, verifiedAt: null,
         // Keep the replaced key itself, so mail it signed can still be checked later.
-        changes: [...previous.changes, {
+        changes: [...changes, {
           previousFingerprint: previous.fingerprint, previousPublicKeyArmored: previous.publicKeyArmored,
           previousName: contact.name, previousEmail: contact.email,
           fingerprint: normalized.fingerprint, changedAt: now, previousVerifiedAt: previous.verifiedAt
@@ -145,20 +193,41 @@ export class ContactStore {
     return updated;
   }
 
+  /** Saves an owner's revocation: for this contact's current key, one it used before, or, failing both, the key alone. */
+  private async saveRevocation(contact: Contact, { fingerprint, updatedKey }: Revocation, now: string): Promise<Contact> {
+    if (!updatedKey) {
+      await this.saveRevokedFingerprint(fingerprint);
+      throw new ContactError(describeUnusableKey("revoked"));
+    }
+    const { key } = contact;
+    const updated: Contact = {
+      ...contact, revision: contact.revision + 1, updatedAt: now,
+      key: {
+        ...key,
+        ...(key.fingerprint === fingerprint
+          ? { publicKeyArmored: updatedKey, status: "revoked" as const, verifiedAt: null } : {}),
+        changes: key.changes.map((change) => change.previousFingerprint === fingerprint
+          ? { ...change, previousPublicKeyArmored: updatedKey, previousVerifiedAt: null } : change)
+      }
+    };
+    await this.write(contact.id, contact.revision, () => updated, fingerprint);
+    return updated;
+  }
+
   /**
    * Takes in a newer copy of the key already saved. The decision is kept, but the owner's
-   * added subkeys, addresses, expiry changes and revocations are merged in. Merging also
-   * means an older copy cannot undo a revocation that was already recorded.
+   * added subkeys, addresses, expiry changes and withdrawals are merged in. Merging also
+   * means an older copy cannot undo a withdrawal that was already recorded.
    */
   private async updateSameKey(contact: Contact, incoming: ParsedPublicKey, now: string): Promise<Contact> {
     const merged = await mergePublicKeys(await inspectContactKey(contact.key.publicKeyArmored), incoming);
-    const revoked = merged.validity === "revoked";
-    if (!revoked) assertKeyMatchesEmail(merged, contact.email);
+    // The saved copy had this address, so if the merged one does not, its owner withdrew it.
+    const withdrawn = contact.key.status === "revoked" || merged.validity === "revoked" || !merged.emails.includes(contact.email);
     const updated: Contact = {
       ...contact, revision: contact.revision + 1, updatedAt: now,
       key: {
         ...contact.key, publicKeyArmored: merged.armoredKey,
-        ...(revoked ? { status: "revoked" as const, verifiedAt: null } : {})
+        ...(withdrawn ? { status: "revoked" as const, verifiedAt: null } : {})
       }
     };
     await this.write(contact.id, contact.revision, () => updated);
@@ -172,6 +241,7 @@ export class ContactStore {
       throw new ContactError("The contact key changed. Compare its current fingerprint before verification.");
     }
     if (verified) {
+      if (key.status === "revoked") throw new ContactError("The owner revoked this key, or withdrew this address from it. Ask for their new public key.");
       const { validity } = await inspectContactKey(key.publicKeyArmored);
       if (validity !== "valid") throw new ContactError(describeUnusableKey(validity));
     }
@@ -192,8 +262,11 @@ export class ContactStore {
     const details = normalizeContactDetails(name, email);
     let key = contact.key;
     if (details.email !== contact.email) {
-      assertKeyMatchesEmail(await inspectContactKey(key.publicKeyArmored), details.email);
-      key = { ...key, status: withoutVerification(key.status), verifiedAt: null };
+      const parsed = await inspectContactKey(key.publicKeyArmored);
+      assertKeyMatchesEmail(parsed, details.email);
+      // A key withdrawn only from the earlier address can still be compared and verified for this one.
+      const addressOnly = key.status === "revoked" && parsed.validity !== "revoked" && !await this.isRevoked(key.fingerprint);
+      key = { ...key, status: addressOnly ? "unverified" : withoutVerification(key.status), verifiedAt: null };
     }
     const updated: Contact = { ...contact, ...details, key, updatedAt: new Date().toISOString(), revision: revision + 1 };
     await this.write(id, revision, () => updated);
@@ -211,13 +284,15 @@ export class ContactStore {
     return current;
   }
 
-  private async read<T>(requestFor: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  /** Reads contacts together with the revoked fingerprints, in one step, so neither can be newer than the other. */
+  private async read<T>(requestFor: (store: IDBObjectStore) => IDBRequest<T>): Promise<{ result: T; revoked: Set<string> }> {
     const database = await this.open();
     try {
-      return await new Promise<T>((resolve, reject) => {
-        const transaction = database.transaction(STORE_NAME, "readonly");
+      return await new Promise((resolve, reject) => {
+        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME], "readonly");
         const request = requestFor(transaction.objectStore(STORE_NAME));
-        transaction.oncomplete = () => resolve(request.result);
+        const revoked = transaction.objectStore(REVOKED_STORE_NAME).getAllKeys();
+        transaction.oncomplete = () => resolve({ result: request.result, revoked: new Set(revoked.result as string[]) });
         transaction.onerror = () => reject(new ContactError("Unable to read saved contacts."));
         transaction.onabort = () => reject(new ContactError("Contact read was interrupted."));
       });
@@ -226,16 +301,26 @@ export class ContactStore {
     }
   }
 
-  /** `revision` is the one being replaced, null for a new contact, or "damaged" to skip checks the record cannot pass. */
-  private async write(id: string, revision: number | null | "damaged", next: () => Contact | undefined): Promise<void> {
+  /**
+   * `revision` is the one being replaced, null for a new contact, or "damaged" to skip checks
+   * the record cannot pass. `revoked` is a key fingerprint to record as revoked in the same
+   * step; without an `id`, that is all that is written.
+   */
+  private async write(
+    id: string | undefined,
+    revision: number | null | "damaged",
+    next: () => Contact | undefined,
+    revoked?: string
+  ): Promise<void> {
     const database = await this.open();
     try {
       await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction(STORE_NAME, "readwrite");
+        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME], "readwrite");
         const store = transaction.objectStore(STORE_NAME);
-        const request = store.get(id);
         let failure: Error | undefined;
-        request.onsuccess = () => {
+        if (revoked) transaction.objectStore(REVOKED_STORE_NAME).put({ recordedAt: new Date().toISOString() }, revoked);
+        const request = id === undefined ? undefined : store.get(id);
+        if (request) request.onsuccess = () => {
           try {
             if (revision !== "damaged") {
               const current = request.result === undefined ? undefined : parseContact(request.result);
@@ -243,7 +328,7 @@ export class ContactStore {
             }
             const updated = next();
             if (updated) store.put(parseContact(updated));
-            else store.delete(id);
+            else store.delete(id!);
           } catch (error) {
             failure = error instanceof Error ? error : new ContactError("Unable to update contact.");
             transaction.abort();
@@ -267,13 +352,26 @@ export class ContactStore {
   private async open(): Promise<IDBDatabase> {
     try {
       return await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = this.factory.open(CONTACT_DATABASE_NAME, 1);
+        const request = this.factory.open(CONTACT_DATABASE_NAME, DATABASE_VERSION);
         let blocked = false;
-        request.onupgradeneeded = () => {
-          const store = request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
-          store.createIndex("email", "email", { unique: true });
-          // One key belongs to one contact; reusing it under another address is almost certainly a mistake.
-          store.createIndex("fingerprint", "key.fingerprint", { unique: true });
+        request.onupgradeneeded = ({ oldVersion }) => {
+          const revokedKeys = request.result.createObjectStore(REVOKED_STORE_NAME);
+          if (oldVersion < 1) {
+            const store = request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
+            store.createIndex("email", "email", { unique: true });
+            // One key belongs to one contact; reusing it under another address is almost certainly a mistake.
+            store.createIndex("fingerprint", "key.fingerprint", { unique: true });
+            return;
+          }
+          // Version 1 recorded a revocation only on the contact it was imported for.
+          const contacts = request.transaction!.objectStore(STORE_NAME).getAll();
+          contacts.onsuccess = () => {
+            for (const { key } of contacts.result as Partial<Contact>[]) {
+              if (key?.status === "revoked" && typeof key.fingerprint === "string") {
+                revokedKeys.put({ recordedAt: new Date().toISOString() }, key.fingerprint);
+              }
+            }
+          };
         };
         request.onblocked = () => { blocked = true; reject(new ContactError("Contact storage is blocked by another tab.")); };
         request.onsuccess = () => {

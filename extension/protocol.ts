@@ -17,13 +17,13 @@ export interface ShowMessage { type: "gmail-e2ee:show"; frameId: string; armored
 export interface ComposeMessage { type: "gmail-e2ee:compose"; frameId: string; recipients: string[] }
 /** Frame to page: the frame's content height in pixels. */
 export interface ResizeMessage { type: "gmail-e2ee:resize"; frameId: string; height: number }
-/** Compose frame to page: the finished armored message. */
-export interface EncryptedMessage { type: "gmail-e2ee:encrypted"; frameId: string; armored: string }
+/** Compose frame to page: the finished armored message. `attempt` ties the page's answer to it. */
+export interface EncryptedMessage { type: "gmail-e2ee:encrypted"; frameId: string; attempt: number; armored: string }
 /** Compose frame to page: the user closed the editor without encrypting. */
 export interface CancelMessage { type: "gmail-e2ee:cancel"; frameId: string }
 
 /** Page to compose frame: Gmail's editor did not take the encrypted text, so nothing may be discarded. */
-export interface InsertFailedMessage { type: "gmail-e2ee:insert-failed"; frameId: string }
+export interface InsertFailedMessage { type: "gmail-e2ee:insert-failed"; frameId: string; attempt: number }
 
 export type FrameToPageMessage = ReadyMessage | ResizeMessage | EncryptedMessage | CancelMessage;
 export type PageToFrameMessage = ShowMessage | ComposeMessage | InsertFailedMessage;
@@ -52,7 +52,9 @@ export function parsePageMessage(data: unknown, frameId: string): PageToFrameMes
       : [];
     return { type: data.type, frameId, recipients };
   }
-  if (data.type === "gmail-e2ee:insert-failed") return { type: data.type, frameId };
+  if (data.type === "gmail-e2ee:insert-failed") {
+    return typeof data.attempt === "number" ? { type: data.type, frameId, attempt: data.attempt } : undefined;
+  }
   return undefined;
 }
 
@@ -68,8 +70,8 @@ export function parseFrameMessage(data: unknown): FrameToPageMessage | undefined
       return typeof data.height === "number" && Number.isFinite(data.height)
         ? { type: data.type, frameId, height: data.height } : undefined;
     case "gmail-e2ee:encrypted":
-      return typeof data.armored === "string" && data.armored.length <= MAX_ARMORED_LENGTH
-        ? { type: data.type, frameId, armored: data.armored } : undefined;
+      return typeof data.armored === "string" && data.armored.length <= MAX_ARMORED_LENGTH && typeof data.attempt === "number"
+        ? { type: data.type, frameId, attempt: data.attempt, armored: data.armored } : undefined;
     default:
       return undefined;
   }

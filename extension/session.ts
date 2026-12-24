@@ -2,8 +2,8 @@ import * as openpgp from "openpgp";
 import { base64ToArrayBuffer, bytesToBase64 } from "../src/crypto/encoding";
 import { getDecryptionKeys, releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
 import { inspectPublicKey, OPENPGP_CONFIG } from "../src/pgp/keys";
-import type { SessionBridge } from "../src/ui/sessionBridge";
-import { AUTO_LOCK_MINUTES, CONTACTS_CHANGED_KEY, SESSION_KEY } from "./constants";
+import { LockedMeanwhileError, type SessionBridge, type SessionChange, type UnlockAttempt } from "../src/ui/sessionBridge";
+import { AUTO_LOCK_MINUTES, CONTACTS_CHANGED_KEY, LOCK_MARK_KEY, SESSION_KEY } from "./constants";
 
 /** The part of chrome.storage.session this module uses, so tests can substitute it. */
 export interface SessionArea {
@@ -19,6 +19,8 @@ export interface SessionArea {
  */
 interface StoredIdentity {
   version: 1;
+  /** Of the current key, so a page can tell whose identity this is without loading a key. */
+  fingerprint: string;
   keys: string[];
   unlockedAt: number;
 }
@@ -27,9 +29,47 @@ function sessionArea(): SessionArea {
   return chrome.storage.session;
 }
 
+/**
+ * Runs one lock, unlock or expiry at a time across all of the extension's pages, so none
+ * can happen between another's check and its write.
+ */
+async function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  return locks ? await locks.request("gmail-e2ee-session", task) as T : task();
+}
+
+async function readLockMark(area: SessionArea): Promise<UnlockAttempt> {
+  const mark = (await area.get(LOCK_MARK_KEY))[LOCK_MARK_KEY];
+  return typeof mark === "string" ? mark : undefined;
+}
+
+/** Notes the point an unlock starts from. Waits for a lock that is still being written. */
+export function beginUnlock(area: SessionArea = sessionArea()): Promise<UnlockAttempt> {
+  return oneAtATime(() => readLockMark(area));
+}
+
+/**
+ * Shares an identity unlocked since `attempt`. Checking a passphrase takes a moment; if the
+ * user locked during it, that lock is newer and wins.
+ */
+export function publishUnlockedIdentity(
+  identity: UnlockedIdentity,
+  attempt: UnlockAttempt,
+  assertCurrent: () => Promise<void>,
+  area: SessionArea = sessionArea()
+): Promise<void> {
+  return oneAtATime(async () => {
+    await assertCurrent();
+    if (await readLockMark(area) !== attempt) throw new LockedMeanwhileError();
+    await saveUnlockedIdentity(identity, area);
+  });
+}
+
+/** Only writes. Pages use publishUnlockedIdentity, which also checks that this is still wanted. */
 export async function saveUnlockedIdentity(identity: UnlockedIdentity, area: SessionArea = sessionArea()): Promise<void> {
   const stored: StoredIdentity = {
     version: 1,
+    fingerprint: identity.publicKey.fingerprint,
     keys: getDecryptionKeys(identity).map((key) => bytesToBase64(new Uint8Array(key.write()))),
     unlockedAt: Date.now()
   };
@@ -49,16 +89,30 @@ export async function loadUnlockedIdentity(area: SessionArea = sessionArea()): P
     })));
     const [privateKey, ...retiredKeys] = keys;
     if (keys.some((key) => !key.isDecrypted())) throw new Error("Session keys are not usable.");
-    return { privateKey, publicKey: await inspectPublicKey(privateKey.toPublic()), retiredKeys };
+    const publicKey = await inspectPublicKey(privateKey.toPublic());
+    if (publicKey.fingerprint !== stored.fingerprint) throw new Error("Session keys do not match.");
+    return { privateKey, publicKey, retiredKeys };
   } catch {
     if (keys.length) releaseIdentity({ privateKey: keys[0], retiredKeys: keys.slice(1) } as UnlockedIdentity);
-    await area.remove(SESSION_KEY);
+    await removeUnusable(stored, area);
     return undefined;
   }
 }
 
-export async function clearUnlockedIdentity(area: SessionArea = sessionArea()): Promise<void> {
-  await area.remove(SESSION_KEY);
+/** Locks every page, and any unlock that is still in progress. */
+export function clearUnlockedIdentity(area: SessionArea = sessionArea()): Promise<void> {
+  return oneAtATime(async () => {
+    await area.set({ [LOCK_MARK_KEY]: crypto.randomUUID() });
+    await area.remove(SESSION_KEY);
+  });
+}
+
+/** Removes an expired or unreadable identity, but never one that has replaced it meanwhile. */
+function removeUnusable(unusable: unknown, area: SessionArea): Promise<void> {
+  return oneAtATime(async () => {
+    const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
+    if (JSON.stringify(stored) === JSON.stringify(unusable)) await area.remove(SESSION_KEY);
+  });
 }
 
 /**
@@ -73,47 +127,65 @@ function hasExpired(stored: StoredIdentity): boolean {
 /** Locks every page if the time limit has passed, without loading any key. */
 export async function expireUnlockedIdentity(area: SessionArea = sessionArea()): Promise<void> {
   const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
-  if (stored !== undefined && (!isStoredIdentity(stored) || hasExpired(stored))) await area.remove(SESSION_KEY);
+  if (stored !== undefined && (!isStoredIdentity(stored) || hasExpired(stored))) await removeUnusable(stored, area);
 }
 
 const EXPIRY_CHECK_MS = 30_000;
+
+/** Says what a change to the stored identity means, without loading any key. */
+export function describeSessionChange(change: { oldValue?: unknown; newValue?: unknown }): SessionChange {
+  const { oldValue, newValue } = change;
+  if (!isStoredIdentity(newValue)) return { locked: true };
+  const sameKeys = isStoredIdentity(oldValue) && oldValue.keys.length === newValue.keys.length &&
+    oldValue.keys.every((key, index) => key === newValue.keys[index]);
+  return { locked: false, fingerprint: newValue.fingerprint, sameKeys };
+}
 
 /**
  * Calls `listener` whenever any extension page unlocks or locks. An open page also checks
  * the time limit itself, so a decrypted message does not stay on screen past it.
  */
-export function onUnlockedIdentityChanged(listener: () => void): void {
+export function onUnlockedIdentityChanged(listener: (change: SessionChange) => void): void {
   const check = () => void expireUnlockedIdentity().catch(() => undefined);
   setInterval(check, EXPIRY_CHECK_MS);
   document.addEventListener("visibilitychange", check);
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === "session" && SESSION_KEY in changes) listener();
+    if (areaName === "session" && SESSION_KEY in changes) listener(describeSessionChange(changes[SESSION_KEY]));
   });
 }
 
+/** Announcements made by this page, which already knows about them. */
+const ownAnnouncements = new Set<unknown>();
+
 export async function announceContactsChanged(area: SessionArea = sessionArea()): Promise<void> {
-  await area.set({ [CONTACTS_CHANGED_KEY]: crypto.randomUUID() });
+  const mark = crypto.randomUUID();
+  ownAnnouncements.add(mark);
+  await area.set({ [CONTACTS_CHANGED_KEY]: mark });
 }
 
-/** Calls `listener` whenever the key manager saves, verifies, unverifies or deletes a contact. */
+/** Calls `listener` whenever another page saves, verifies, unverifies or deletes a contact. */
 export function onContactsChanged(listener: () => void): void {
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === "session" && CONTACTS_CHANGED_KEY in changes) listener();
+    if (areaName !== "session" || !(CONTACTS_CHANGED_KEY in changes)) return;
+    if (!ownAnnouncements.delete(changes[CONTACTS_CHANGED_KEY].newValue)) listener();
   });
 }
 
 /** Lets the key manager page share its unlocked identity with the popup and Gmail frames. */
 export const chromeSessionBridge: SessionBridge = {
+  shared: true,
   load: () => loadUnlockedIdentity(),
-  save: (identity) => saveUnlockedIdentity(identity),
+  beginUnlock: () => beginUnlock(),
+  save: (identity, attempt, assertCurrent) => publishUnlockedIdentity(identity, attempt, assertCurrent),
   clear: () => clearUnlockedIdentity(),
   subscribe: onUnlockedIdentityChanged,
-  announceContactsChanged: () => announceContactsChanged()
+  announceContactsChanged: () => announceContactsChanged(),
+  subscribeContacts: onContactsChanged
 };
 
 function isStoredIdentity(value: unknown): value is StoredIdentity {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<StoredIdentity>;
-  return candidate.version === 1 && Array.isArray(candidate.keys) && candidate.keys.length > 0 &&
+  return candidate.version === 1 && typeof candidate.fingerprint === "string" && Array.isArray(candidate.keys) && candidate.keys.length > 0 &&
     candidate.keys.every((key) => typeof key === "string") && typeof candidate.unlockedAt === "number";
 }
