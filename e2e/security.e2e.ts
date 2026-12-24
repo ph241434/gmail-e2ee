@@ -1,5 +1,5 @@
 // Browser regressions from the December 2026 security review.
-import { composeEncrypted, composeFrame, createIdentity, everythingThePageSaw, expect, openMail, PASSPHRASE, test } from "./fixtures";
+import { composeEncrypted, composeFrame, createIdentity, everythingThePageSaw, expect, openMail, PASSPHRASE, test, writeMessage } from "./fixtures";
 
 const ME = "pavel@example.test";
 
@@ -38,7 +38,7 @@ test("a draft is kept across a lock and a rotation, and cleared for a different 
   const mail = await openMail(context, ME, [ME]);
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(mail);
-  await frame.locator("#compose-text").fill("written by First");
+  await writeMessage(frame, "written by First");
 
   await manager.locator("#advanced-key-options > summary").click();
   await manager.locator("#rotate-passphrase").fill(PASSPHRASE);
@@ -63,7 +63,7 @@ test("locking while a message is being encrypted keeps it out of the email", asy
   const mail = await openMail(context, ME, [ME]);
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(mail);
-  await frame.locator("#compose-text").fill("locked just in time");
+  await writeMessage(frame, "locked just in time");
   // Lock at the exact moment encryption has finished: the frame reads the session once
   // before encrypting and once more before it releases the result.
   await frame.locator("body").evaluate(() => {
@@ -92,7 +92,7 @@ test("if Gmail alters the encrypted text, the message is kept and offered for co
   });
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(mail);
-  await frame.locator("#compose-text").fill("do not lose me");
+  await writeMessage(frame, "do not lose me");
   // Checked first, so a failure below can only mean the panel lost the text.
   await expect(frame.locator("#compose-text")).toHaveValue("do not lose me");
   await frame.locator("#compose-encrypt").click();
@@ -102,7 +102,7 @@ test("if Gmail alters the encrypted text, the message is kept and offered for co
   await expect(mail.locator("#body")).toBeHidden();
 
   // Editing makes the finished text out of date, so it is withdrawn.
-  await frame.locator("#compose-text").fill("changed");
+  await writeMessage(frame, "changed");
   await expect(frame.locator("#compose-fallback")).toBeHidden();
 });
 
@@ -185,7 +185,7 @@ test("forged messages from the page or another frame are ignored", async ({ cont
   const mail = await openMail(context, ME);
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(mail);
-  await frame.locator("#compose-text").fill("still here");
+  await writeMessage(frame, "still here");
   await mail.evaluate(async () => {
     const compose = document.querySelector<HTMLIFrameElement>('[data-gmail-e2ee="compose"] iframe')!;
     const frameId = new URL(compose.src).hash.slice(1);

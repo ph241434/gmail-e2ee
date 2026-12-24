@@ -123,11 +123,23 @@ export function composeFrame(page: Page): FrameLocator {
   return page.locator('[data-gmail-e2ee="compose"] iframe').contentFrame();
 }
 
+/**
+ * Types into a compose panel once it is on screen at its real size. Chromium can drop text
+ * sent to a brand-new frame before that, a few milliseconds after it loads, which no person
+ * could do. Checked at once, so a panel that loses text is reported as exactly that.
+ */
+export async function writeMessage(frame: FrameLocator, text: string): Promise<void> {
+  await expect(frame.locator("#compose-text")).toBeVisible();
+  await expect.poll(() => frame.locator("body").evaluate(() => window.innerHeight)).toBeGreaterThanOrEqual(140);
+  await frame.locator("#compose-text").fill(text);
+  expect(await frame.locator("#compose-text").inputValue()).toBe(text);
+}
+
 /** Writes a message in the compose frame and returns the armored text placed in the page's compose box. */
 export async function composeEncrypted(page: Page, text: string): Promise<string> {
   await page.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(page);
-  await frame.locator("#compose-text").fill(text);
+  await writeMessage(frame, text);
   await frame.locator("#compose-encrypt").click();
   await expect(page.locator("#body")).toContainText("-----END PGP MESSAGE-----");
   return (await page.locator("#body").innerText()).trim();

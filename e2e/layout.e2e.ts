@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { composeFrame, createIdentity, expect, openMail, test, viewerFrame } from "./fixtures";
+import { composeFrame, createIdentity, expect, openMail, test, viewerFrame, writeMessage } from "./fixtures";
 
 // Layout problems found when the extension was first run in real Gmail. The stand-in page
 // copies the two Gmail traits behind them: a fixed-height message area that clips its
@@ -40,12 +40,13 @@ test("when Gmail leaves too little room, the panel scrolls and its buttons stay 
   });
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(mail);
-  await frame.locator("#compose-text").fill(LONG_TEXT);
+  await writeMessage(frame, LONG_TEXT);
 
-  // The panel stops at the bottom of the clipped area instead of running past it...
+  // The panel stops at the bottom of the clipped area instead of running past it. It starts
+  // out small and would fit then too, so first it must have been given its real height...
   await expect.poll(async () => {
     const box = await iframeBox(mail, "compose");
-    return box.bottom <= box.areaBottom;
+    return box.height >= 140 && box.bottom <= box.areaBottom;
   }).toBe(true);
   // ...and is never set taller than that, even for a moment. Each such resize reflows the
   // panel's page, and in real Gmail that fed a loop that made the panel jump for seconds.
@@ -132,7 +133,7 @@ test("the reader panel shrinks when its content gets shorter", async ({ context,
   await createIdentity(context, extensionId, "Pavel Test", OWN);
   const mail = await openMail(context, OWN, [OWN]);
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
-  await composeFrame(mail).locator("#compose-text").fill(LONG_TEXT);
+  await writeMessage(composeFrame(mail), LONG_TEXT);
   await composeFrame(mail).locator("#compose-encrypt").click();
   await expect(mail.locator("#body")).toContainText("-----END PGP MESSAGE-----");
   await mail.locator("#send").click();
