@@ -132,34 +132,37 @@ export function findComposeBoxes(root: ParentNode): HTMLElement[] {
     /message body/i.test(box.getAttribute("aria-label") ?? ""));
 }
 
-/** The form or dialog that holds a compose box together with its recipient and subject fields. */
-function findComposeContainer(box: Element): Element {
-  let fallback: Element | null = null;
+/**
+ * The part of the page that holds a compose box together with its own recipient fields.
+ * Undefined if there is none, or if it would also hold another compose box: addresses from
+ * a different message must never be picked up.
+ */
+function findComposeContainer(box: Element): Element | undefined {
   for (let node = box.parentElement, steps = 0; node && steps < 25; node = node.parentElement, steps += 1) {
+    if (findComposeBoxes(node).some((other) => other !== box)) return undefined;
     if (node.querySelector('[name="subjectbox"], [name="to"]')) return node;
-    if (!fallback && (node.tagName === "FORM" || node.getAttribute("role") === "dialog")) fallback = node;
+    if (node.getAttribute("role") === "dialog") return undefined;
   }
-  return fallback ?? box.parentElement ?? box;
+  return undefined;
 }
 
 const BCC_AREA = '[name="bcc"], [aria-label*="bcc" i]';
-/**
- * Where Gmail is known to show To and CC recipients: chips in a field, and the summary line
- * it shows once the fields are collapsed (class aoD), which also lists addresses that were
- * typed but never became chips.
- */
-const RECIPIENT_AREA = '[role="option"], [role="listbox"], [name="to"], [name="cc"], .aoD';
+/** The summary line Gmail shows once the fields are collapsed. It also lists addresses that were typed but never became chips. */
+const SUMMARY_AREA = ".aoD";
+/** The only places To and CC recipients are read from. */
+const RECIPIENT_AREA = `[name="to"], [name="cc"], ${SUMMARY_AREA}`;
 
 /**
- * Addresses in the To and CC fields of the compose window around `box`. Gmail has shown
- * recipients both as form fields and as chips carrying the address in an attribute, so
- * both are read, along with anything typed but not yet turned into a chip. Recognised
- * places win; only if they hold no address is any other element carrying one used. BCC addresses are left out, because every
- * recipient's key ID is visible to the others. The result only pre-fills the compose
- * frame, where the user checks it.
+ * Addresses in the To and CC fields of the compose window around `box`: confirmed chips,
+ * which carry the address in an attribute, and anything typed but not yet turned into one.
+ * Addresses anywhere else, such as suggestions, are ignored, even if that leaves the list
+ * empty for the user to fill in. BCC addresses are left out, because every recipient's key
+ * ID is visible to the others. The result only pre-fills the compose frame, where the user
+ * checks it.
  */
 export function readRecipients(box: Element): string[] {
   const container = findComposeContainer(box);
+  if (!container) return [];
   const found: string[] = [];
   const addressesIn = (...values: (string | null | undefined)[]) =>
     values.flatMap((value) => (value ?? "").match(EMAIL_PATTERN) ?? []).map((email) => email.toLowerCase());
@@ -167,10 +170,9 @@ export function readRecipients(box: Element): string[] {
     for (const email of emails) if (!found.includes(email)) found.push(email);
   };
   const chipAddresses = (chip: Element) => addressesIn(chip.getAttribute("data-hovercard-id"), chip.getAttribute("email"));
-  for (const field of container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-    'input[name="to"], input[name="cc"], textarea[name="to"], textarea[name="cc"], [name="to"] input, [name="cc"] input')) {
-    add(addressesIn(field.value));
-  }
+  const typedIn = (name: string) => [...container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    `input[name="${name}"], textarea[name="${name}"], [name="${name}"] input`)].flatMap((field) => addressesIn(field.value));
+  add([...typedIn("to"), ...typedIn("cc")]);
   const chips = [...container.querySelectorAll("[data-hovercard-id], [email]")].filter((chip) => !box.contains(chip));
   // The container itself may be labelled with every field it holds, so only areas inside it count.
   const isIn = (chip: Element, area: string) => {
@@ -178,20 +180,12 @@ export function readRecipients(box: Element): string[] {
     return match !== null && match !== container && container.contains(match);
   };
   const isBcc = (chip: Element) => isIn(chip, BCC_AREA);
-  // Never take an address from elsewhere if it is in the BCC field.
-  const bcc = new Set([
-    ...chips.filter(isBcc).flatMap(chipAddresses),
-    ...[...container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name="bcc"], textarea[name="bcc"], [name="bcc"] input')]
-      .flatMap((field) => addressesIn(field.value))
-  ]);
-  const recognised = chips.filter((chip) => !isBcc(chip) && isIn(chip, RECIPIENT_AREA));
-  for (const chip of recognised) {
+  const bcc = new Set([...chips.filter(isBcc).flatMap(chipAddresses), ...typedIn("bcc")]);
+  for (const chip of chips.filter((candidate) => !isBcc(candidate) && isIn(candidate, RECIPIENT_AREA))) {
     // Someone in both To and BCC is still a visible To recipient, but the summary cannot tell.
-    const summary = isIn(chip, ".aoD");
+    const summary = isIn(chip, SUMMARY_AREA);
     add(chipAddresses(chip).filter((email) => !summary || !bcc.has(email)));
   }
-  if (recognised.length) return found;
-  for (const chip of chips) add(chipAddresses(chip).filter((email) => !bcc.has(email)));
   return found;
 }
 
@@ -209,7 +203,8 @@ function holdsOnly(box: HTMLElement, armored: string): boolean {
  * Replaces the compose body with armored text. Tries the browser's own text insertion
  * first, because Gmail reacts to it like typing; falls back to setting the content
  * directly. Returns false if the box does not end up holding that text and nothing else,
- * since anything left beside it would be sent unencrypted.
+ * since anything left beside it would be sent unencrypted, or if Gmail replaced the box
+ * meanwhile, since the text would then be in an editor nobody can see.
  */
 export function insertArmoredText(box: HTMLElement, armored: string): boolean {
   // Text placed in an editor Gmail has already thrown away would be lost without a trace.
@@ -232,5 +227,5 @@ export function insertArmoredText(box: HTMLElement, armored: string): boolean {
     for (const line of armored.split("\n")) box.append(document.createTextNode(line), document.createElement("br"));
     box.dispatchEvent(new Event("input", { bubbles: true }));
   }
-  return holdsOnly(box, armored);
+  return box.isConnected && holdsOnly(box, armored);
 }

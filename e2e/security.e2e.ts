@@ -118,7 +118,9 @@ test("only To and CC addresses are picked up, never BCC or addresses elsewhere i
     hidden.setAttribute("role", "option");
     hidden.setAttribute("data-hovercard-id", "hidden@example.test");
     bcc.append(hidden);
-    document.querySelector("#compose-form")!.append(stranger, bcc);
+    // Suggestions Gmail might show outside any field, one of them repeating the BCC address.
+    const suggestion = hidden.cloneNode() as Element;
+    document.querySelector("#compose-form")!.append(stranger, bcc, suggestion);
   });
   const open = () => mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const recipients = composeFrame(mail).locator("#compose-recipients");
@@ -126,7 +128,7 @@ test("only To and CC addresses are picked up, never BCC or addresses elsewhere i
   await expect(recipients).toHaveValue(`carol@example.test, ${ME}`);
   await composeFrame(mail).locator("#compose-cancel").click();
 
-  // Without a recognised To field, other chips are used, but still not the BCC address, even repeated in a summary.
+  // Without a To field, what is left is only the CC address: nothing is taken from elsewhere to fill the gap.
   await mail.evaluate(() => {
     document.querySelector("#to-chips")!.remove();
     const summary = document.createElement("span");
@@ -134,7 +136,7 @@ test("only To and CC addresses are picked up, never BCC or addresses elsewhere i
     document.querySelector("#compose-form")!.append(summary);
   });
   await open();
-  await expect(recipients).toHaveValue("carol@example.test, stranger@example.test");
+  await expect(recipients).toHaveValue("carol@example.test");
 });
 
 test("addresses still being typed in To or CC are picked up, and those in BCC are not", async ({ context, extensionId }) => {
