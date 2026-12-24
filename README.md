@@ -24,7 +24,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 153 unit tests, plus 30 browser tests that load the built extension into Chromium
+- 169 unit tests, plus 48 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -111,7 +111,8 @@ Contacts live in the separate `gmail-e2ee-openpgp-contacts` database. Each conta
 - Private keys are rejected on import. So are revoked or expired keys, and keys without valid encryption and signing capability, when they would become a contact's key.
 - New contacts start unverified. Compare the fingerprint through a separate trusted channel, then tick the checkbox.
 - Re-importing the same primary key keeps its trust and merges in what is new, so added user IDs or subkeys are not lost.
-- Importing a copy that its owner has revoked marks the contact **Key revoked**. The key is no longer encrypted to and no longer vouches for any message, and an older copy cannot undo that.
+- Importing a copy that its owner has revoked marks the contact **Key revoked**. The key is no longer encrypted to and no longer vouches for any message, and an older copy cannot undo that. This holds wherever the same key turns up, even after the contact is deleted.
+- If the owner withdraws only one address from a key, trust ends for that address alone.
 - A contact whose key has expired stays in the list and can be given a new key or deleted. The old key still vouches for mail it signed while it was valid.
 - A damaged record is set apart and used for nothing. The key manager offers to delete it.
 - A different fingerprint marks the contact **Key changed**, clears verification, and records the old and new fingerprints. Returning to an older key also needs fresh verification.

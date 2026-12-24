@@ -63,7 +63,7 @@ Unsigned messages, messages from unverified keys, tampered messages, and message
 2. Clicking it opens a `compose.html` frame over the compose box and posts the addresses it found in the To and CC fields.
 3. The user checks or edits the recipients and types the message in the frame.
 4. The frame resolves every address to a verified contact key. If any address cannot be resolved, it encrypts nothing and lists the problems.
-5. It signs and encrypts to all recipients and to the user. It then checks that the same identity is still unlocked and every recipient is still verified, and only then posts the armored text back.
+5. It signs and encrypts to all recipients and to the user. It then checks that the same identity is still unlocked and every recipient is still verified with the same key, and only then posts the armored text back. A lock, another identity or a contact changed in another window ends the work at once.
 6. The content script replaces the compose body with the armored text and checks that nothing else is left in it. Only then is the frame, with the typed message, removed. The user sends with Gmail's own Send button.
 7. If the text could not be placed, the frame keeps the message and offers the encrypted text for copying.
 

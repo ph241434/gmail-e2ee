@@ -30,7 +30,7 @@ Later phases are proposals. Technologies and features are open until each phase 
 
 | Phase | Outcome | Finished when |
 | --- | --- | --- |
-| 5. Security hardening | Findings from the external review are fixed and tested | The [remediation report](docs/SECURITY-REMEDIATION.md) is reviewed and approved |
+| 5. Security hardening | Findings from both security reviews are fixed and tested | The [remediation report](docs/SECURITY-REMEDIATION.md) is reviewed and approved |
 | 6. Platform-independent core | Encryption, identity and trust rules no longer depend on a browser | The core is tested on its own, the extension works as before, and existing vaults and backups still open. See the [proposal](docs/PHASE-6-PROPOSAL.md) |
 | 7. Desktop app | A Windows app for messages, contacts and identity | Two people on separate offline computers can complete the exchange below |
 | 8. Files | Encrypting and signing files, including large ones | Large files are processed with bounded memory, and nothing is overwritten without asking |

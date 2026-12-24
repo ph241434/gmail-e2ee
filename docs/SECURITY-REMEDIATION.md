@@ -2,13 +2,13 @@
 
 Date: 23 December 2026. Branch: `feature/security-hardening`, based on `ef9cdbc`.
 
-This report covers the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The review was used as a list of leads: each finding was reproduced against the code before anything was changed.
+This report covers two reviews. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. Both were used as lists of leads: each finding was checked against the code before anything was changed.
 
-**Result:** all 6 high, 10 medium and 1 low findings were real and are fixed. So are the review's additional notes, except one policy question that needs a decision (see [Remaining risks](#remaining-risks)). Checking the code against the Phase 5 list, and then trying it in real Gmail, turned up 9 further problems, also fixed.
+**First review:** all 6 high, 10 medium and 1 low findings were real and are fixed. So are the review's additional notes, except one policy question that needs a decision (see [Remaining risks](#remaining-risks)). Checking the code against the Phase 5 list, and then trying it in real Gmail, turned up 9 further problems, also fixed.
 
-This work was done and tested by the same assistant. It has not been independently reviewed.
+**Second review:** it recommended keeping Phase 5 open, because several of those fixes were incomplete. All 6 high and 8 medium findings were real and are fixed; see [Findings from the independent review](#findings-from-the-independent-review). Those latest fixes have not been independently reviewed themselves.
 
-## Findings from the review
+## Findings from the first review
 
 Severity is the review's own rating. Tests marked (browser) are in `e2e/security.e2e.ts`, and those marked (timing) in `e2e/races.e2e.ts`; the others are in `tests/securityRegressions.test.ts` unless another file is named.
 
@@ -55,6 +55,29 @@ Severity is the review's own rating. Tests marked (browser) are in `e2e/security
 | Several messages in one block of text got one reader | Fixed. Tested (browser) |
 | A replaced, previously verified key can sign new mail | **Open:** needs a policy decision, see below |
 
+## Findings from the independent review
+
+Unit tests are in `tests/reviewRegressions.test.ts` and browser tests in `e2e/review.e2e.ts`. Each test title starts with the finding's number.
+
+| No. | Severity | Finding | Fix | Files |
+| --- | --- | --- | --- | --- |
+| 1 | High | The key manager could miss a lock, and keep a usable identity, while it was starting, busy, or unable to read the saved vault | It listens for locks before reading anything, and a lock clears it at once, even in the middle of an operation. A session that cannot be read counts as locked. Encrypting, decrypting and exporting check the shared session before and after | `main.ts` |
+| 2 | High | An unlock or rotation that began before a lock could unlock everything again | Every lock leaves a random mark. An unlock is shared only if the mark is the one it started from, and locks and unlocks run one at a time. A key created or rotated meanwhile is saved but stays locked | `session.ts`, `sessionBridge.ts`, `popup.ts`, `main.ts` |
+| 3 | High | A revocation applied to one contact only, not to the same key saved elsewhere or loaded without saving | Revocations are kept by fingerprint, in their own store, and apply everywhere. They outlast the contact and its history | `contactStorage.ts`, `contact.ts`, `keys.ts`, `contactController.ts` |
+| 4 | High | An address its owner withdrew from a key could stay verified | Withdrawing an address ends trust for that address, for new and older mail. The key's other addresses are not affected | `contactStorage.ts`, `contact.ts`, `keys.ts` |
+| 5 | High | The last recipient check could approve a key that had just changed | It compares the exact saved version of every recipient in one read, and the key manager's own recipient card is included | `recipients.ts`, `contactController.ts`, `main.ts` |
+| 6 | High | The Gmail page could add a recipient after the user submitted | Recipients are read when the user submits. The page may suggest them once, before the user edits or submits | `compose.ts` |
+| 7 | Medium | The compose panel could hand over a message after showing the lock screen | A lock, another identity or a changed contact ends the work at once. The last check and the handover cannot be interrupted | `compose.ts` |
+| 8 | Medium | The key manager's draft and signer details survived a switch of identity | The draft, the extra recipients and their labels belong to whoever wrote them, and are cleared for anyone else | `main.ts`, `identityVault.ts` |
+| 9 | Medium | A signer revoked during decryption was shown as verified | The signer is looked up again after decrypting. A message on screen is hidden if contacts change in another window | `main.ts`, `contactController.ts` |
+| 10 | Medium | Unrelated addresses, some BCC addresses and another compose window's recipients could be picked up | Only the To and CC fields, and Gmail's summary of them, are read. If they cannot be told apart from another message's, the list is left empty for the user | `gmailDom.ts` |
+| 11 | Medium | Older history could credit a guessed address, and one unreadable entry blocked all mail | An address is named only if the key has exactly one. Otherwise the signer is shown as unknown. A bad entry is skipped | `signers.ts`, `viewer.ts` |
+| 12 | Medium | Changing the recipients left the earlier encrypted text ready to copy | Any change to the text, recipients, identity or contacts withdraws it | `compose.ts` |
+| 13 | Medium | If Gmail replaced its editor, insertion looked successful and the draft was lost | The editor must still be on the page. Each answer from the page is tied to its own attempt | `gmailDom.ts`, `gmail.ts`, `protocol.ts` |
+| 14 | Medium | Importing a file with several private keys silently used the first | The import is refused, and says why | `identityBackup.ts` |
+
+The review also asked for stronger tests. Done: the draft test now really locks and unlocks, the BCC test no longer expects an unrelated address, and rotation past the limit checks exactly which key is lost. Its remaining suggestions are not done: a valid backup close to the size limit, a valid smaller compressed message, separate tests for each of the two forged-message checks, the browser wiring of the 30-second lock check, and the limit on how many message starts are scanned.
+
 ## Found while checking the Phase 5 list
 
 | Problem | Fix | Test |
@@ -76,21 +99,23 @@ Run on 23 December 2026 on Windows 11. The final counts are for the finished cod
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
-| Unit and integration tests | `npm test` | 153 passed, none failed or skipped |
+| Unit and integration tests | `npm test` | 169 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 30 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 48 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
 | Sensitive material | pattern search over the changes | No private keys, tokens or real addresses found |
 
-The new tests were also run against the code before the fixes. All of them failed there except two that guard behaviour which was already correct: forged revocations are ignored, and forged page messages are ignored. Two of the unit tests fail there partly because they call functions that did not exist yet; the underlying problems had been reproduced separately first.
+The new tests were also run against the code before the fixes. All of them failed there except two that guard behaviour which was already correct: forged revocations are ignored, and forged page messages are ignored. Three of the unit tests fail there because they call functions that did not exist yet, so for those the failure alone proves little; the underlying problems had been reproduced separately first. (An earlier version of this report said two. The independent review corrected it.)
+
+The tests for the independent review were run against the code before its fixes too. All 12 unit tests written by then failed, and so did 17 of the 18 browser tests; the other one checks that an ordinary message still goes through. With a set of the new checks removed from the finished code, 16 of those 17 failed. The one about a lock while the key manager is starting still passed, so it is proven only against the old code.
 
 The timing tests hold one step at a known point, so they do not depend on the computer's speed. With the guards they cover removed, all six fail. The key manager's late unlock failed its test before the fix.
 
-**One unexplained failure.** In one full run, with several browsers working at once, "if Gmail alters the encrypted text..." found the message box empty. It passed in 6 direct repeats, and the text was kept in 100 instrumented attempts, 60 of them under heavier load, in which the extension never cleared it. The likeliest cause is that the simulated typing did not arrive, but that is not proven. The test now checks the text before encrypting as well, so a repeat would show which it was.
+**The earlier unexplained failure probably has a cause now.** "If Gmail alters the encrypted text..." had once found the message box empty, for no known reason. Whether that was the same thing cannot be proven afterwards. Another test did the same during this work, and it could be recorded. In 14 of 864 attempts, text typed by the test never arrived. It was lost only when typed within a fraction of a second of a new panel appearing, before the panel had its real size. It did not reach the Gmail page either. A person cannot type that early, and the extension's code never cleared the text. Exactly what Chromium does in that moment is not known. The tests now wait until the panel has its size, and then no text was lost in 384 attempts. A layout test that sometimes measured the panel too early was corrected in the same way.
 
-Three existing test files were adjusted because vault writes now say what they replace, and one because the backup limit changed. No test was removed or weakened.
+Three existing test files were adjusted because vault writes now say what they replace, and one because the backup limit changed. For the independent review, tests were adjusted where the contact database has a new version, where locking now leaves a mark that holds no key, and where messages to the page now carry a number. No test was removed or weakened.
 
 These checks ran with the uncommitted `vite` and `vitest` updates that were already in the working copy. They are not part of this branch.
 
@@ -109,22 +134,22 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 
 **Waiting for the project owner.** These steps happen inside the extension's panels, or need the vault passphrase:
 
-1. Reload the extension at `chrome://extensions` in each Chrome profile, because it was rebuilt after this check, then reload Gmail.
+1. Reload the extension at `chrome://extensions` in each Chrome profile, because it was rebuilt after this check, then reload Gmail. The fixes for the independent review have not been tried in real Gmail at all.
 2. The key manager still lists the contacts.
 3. With To, an unfinished CC and a BCC filled in, the panel lists To and CC but not BCC.
 4. An address that is not a contact is refused, and the typed text stays.
 5. An existing encrypted email opens, disappears on locking, and returns on unlocking without reloading Gmail.
 6. An open email from a contact follows that contact being verified and unverified.
 
-**Not checked:** CI has not run, because nothing has been pushed.
+**CI** passed for the first set of fixes, up to `aa7bdfc`. It has not run for the fixes from the independent review, which are not pushed yet.
 
 ## Remaining risks
 
-1. **Policy decision: new mail signed with a replaced key.** A key that was verified and later replaced is still accepted, labelled "with a previous key". Someone who steals the old key could sign new mail with it. Dates cannot settle this, because the signer chooses them. Importing the owner's revocation now ends it. The stricter choice is to ask for confirmation, or to accept previous keys only for mail already read.
+1. **Policy decision: new mail signed with a replaced key.** A key that was verified and later replaced is still accepted, labelled "with a previous key". Someone who steals the old key could sign new mail with it. Dates cannot settle this, because the signer chooses them. Importing the owner's revocation now ends it. The independent review recommends refusing such mail and asking the sender to sign again, while keeping a local record of messages already read so that those still open. Not implemented: it changes what users see, so it is the project owner's decision.
 2. **GnuPG import is unreliable.** GnuPG 2.4.8 with libgcrypt 1.12.0, seen on Linux, sometimes rejects private keys exported by this app. The test skips itself there. It passes with the 2.4.7 used for this report.
-3. **Downgrading.** Contacts saved with the new `revoked` status are not understood by older builds. Do not go back to an older build after recording a revocation.
+3. **Downgrading.** The contact database is now version 2, and older builds cannot open it. Once this build has run, do not go back to an older one.
 4. **Rotation publishes no revocation** for the user's own old key, so contacts learn of it only by hand.
-5. **Contacts are not in backups,** and are stored without encryption or tamper protection.
+5. **Contacts and recorded revocations are not in backups,** and are stored without encryption or tamper protection.
 6. **Keys are bytes in JavaScript memory while unlocked.** Code running on the extension's origin could copy them.
 7. **Recipient detection depends on Gmail's markup,** as seen on 23 December 2026. Google can change it. The recipient list is shown for checking before anything is encrypted.
 8. **History is limited.** Only the latest 20 key changes of each contact are kept.
