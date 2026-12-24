@@ -91,12 +91,18 @@ export async function importPrivateKey(
   vaultPassphrase: string
 ): Promise<{ vault: IdentityVault; identity: UnlockedIdentity }> {
   if (armoredKey.length > MAX_IMPORTED_KEY_LENGTH) throw new IdentityBackupError("This private key is too large to import.");
-  let privateKey: openpgp.PrivateKey;
+  let keys: openpgp.PrivateKey[];
   try {
-    privateKey = await openpgp.readPrivateKey({ armoredKey: armoredKey.trim(), config: OPENPGP_CONFIG });
+    keys = await openpgp.readPrivateKeys({ armoredKeys: armoredKey.trim(), config: OPENPGP_CONFIG });
   } catch {
     throw new IdentityBackupError("Enter a valid armored OpenPGP private key.");
   }
+  // Only the first block of the text is read, and one block can hold several keys. Keeping
+  // one and dropping the rest would lose the mail of the others without a word.
+  if (keys.length > 1 || armoredKey.split("-----BEGIN PGP PRIVATE KEY BLOCK-----").length > 2) {
+    throw new IdentityBackupError("This text holds more than one private key. Export and import the one you want to use here.");
+  }
+  let [privateKey] = keys;
   if (privateKey.keyPacket.version !== 4) {
     throw new IdentityBackupError("Only version 4 OpenPGP keys are supported.");
   }
