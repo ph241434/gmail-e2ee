@@ -6,6 +6,7 @@ import {
   clearUnlockedIdentity,
   describeSessionChange,
   loadUnlockedIdentity,
+  readUnlockedFingerprint,
   publishUnlockedIdentity,
   saveUnlockedIdentity,
   type SessionArea
@@ -62,6 +63,17 @@ describe("extension session storage", () => {
     // All that is left is a random mark, which tells an unlock still in progress about the lock.
     expect(area.data).toEqual({ [LOCK_MARK_KEY]: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     await expect(loadUnlockedIdentity(area)).resolves.toBeUndefined();
+  });
+
+  test("tells whose identity is unlocked without loading a key, and locks when the time is up", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    await expect(readUnlockedFingerprint(area)).resolves.toBeUndefined();
+    await saveUnlockedIdentity(identity, area);
+    await expect(readUnlockedFingerprint(area)).resolves.toBe(identity.publicKey.fingerprint);
+
+    (area.data[SESSION_KEY] as { unlockedAt: number }).unlockedAt = 0;
+    await expect(readUnlockedFingerprint(area)).resolves.toBeUndefined();
+    expect(SESSION_KEY in area.data).toBe(false);
   });
 
   test("an unlock is shared only if nobody locked since it began, even if someone unlocked in between", async () => {

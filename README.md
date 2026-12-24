@@ -24,7 +24,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 169 unit tests, plus 48 browser tests that load the built extension into Chromium
+- 170 unit tests, plus 49 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)

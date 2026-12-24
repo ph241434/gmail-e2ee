@@ -1,6 +1,6 @@
 # Security Remediation Report (Phase 5)
 
-Date: 23 December 2026. Branch: `feature/security-hardening`, based on `ef9cdbc`.
+Date: 23 December 2026, updated 24 December. Branch: `feature/security-hardening`, based on `ef9cdbc`.
 
 This report covers two reviews. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. Both were used as lists of leads: each finding was checked against the code before anything was changed.
 
@@ -65,7 +65,7 @@ Unit tests are in `tests/reviewRegressions.test.ts` and browser tests in `e2e/re
 | 2 | High | An unlock or rotation that began before a lock could unlock everything again | Every lock leaves a random mark. An unlock is shared only if the mark is the one it started from, and locks and unlocks run one at a time. A key created or rotated meanwhile is saved but stays locked | `session.ts`, `sessionBridge.ts`, `popup.ts`, `main.ts` |
 | 3 | High | A revocation applied to one contact only, not to the same key saved elsewhere or loaded without saving | Revocations are kept by fingerprint, in their own store, and apply everywhere. They outlast the contact and its history | `contactStorage.ts`, `contact.ts`, `keys.ts`, `contactController.ts` |
 | 4 | High | An address its owner withdrew from a key could stay verified | Withdrawing an address ends trust for that address, for new and older mail. The key's other addresses are not affected | `contactStorage.ts`, `contact.ts`, `keys.ts` |
-| 5 | High | The last recipient check could approve a key that had just changed | It compares the exact saved version of every recipient in one read, and the key manager's own recipient card is included | `recipients.ts`, `contactController.ts`, `main.ts` |
+| 5 | High | The last recipient check could approve a key that had just changed | It compares the exact saved version of every recipient in one read, and the key manager's own recipient card is included. In the compose panel this is the last read before the handover, so it does not depend on another window's notice arriving in time | `recipients.ts`, `contactController.ts`, `main.ts` |
 | 6 | High | The Gmail page could add a recipient after the user submitted | Recipients are read when the user submits. The page may suggest them once, before the user edits or submits | `compose.ts` |
 | 7 | Medium | The compose panel could hand over a message after showing the lock screen | A lock, another identity or a changed contact ends the work at once. The last check and the handover cannot be interrupted | `compose.ts` |
 | 8 | Medium | The key manager's draft and signer details survived a switch of identity | The draft, the extra recipients and their labels belong to whoever wrote them, and are cleared for anyone else | `main.ts`, `identityVault.ts` |
@@ -94,14 +94,14 @@ The review also asked for stronger tests. Done: the draft test now really locks 
 
 ## Validation
 
-Run on 23 December 2026 on Windows 11. The final counts are for the finished code.
+Run on 24 December 2026 on Windows 11. The final counts are for the finished code.
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
-| Unit and integration tests | `npm test` | 169 passed, none failed or skipped |
+| Unit and integration tests | `npm test` | 170 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 48 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 49 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
@@ -110,6 +110,8 @@ Run on 23 December 2026 on Windows 11. The final counts are for the finished cod
 The new tests were also run against the code before the fixes. All of them failed there except two that guard behaviour which was already correct: forged revocations are ignored, and forged page messages are ignored. Three of the unit tests fail there because they call functions that did not exist yet, so for those the failure alone proves little; the underlying problems had been reproduced separately first. (An earlier version of this report said two. The independent review corrected it.)
 
 The tests for the independent review were run against the code before its fixes too. All 12 unit tests written by then failed, and so did 17 of the 18 browser tests; the other one checks that an ordinary message still goes through. With a set of the new checks removed from the finished code, 16 of those 17 failed. The one about a lock while the key manager is starting still passed, so it is proven only against the old code.
+
+**A CI failure exposed one more gap in finding 5.** The first CI run of these fixes failed the test for a verification withdrawn just before the handover. The most likely reason is the test itself: it waited for the "Unverified" label, which appears before the decision is saved, so on a slow machine the message could leave first. Slowing the save down gave the same failure in 6 of 6 attempts. But the code had a real gap too. If the withdrawal was already saved and only the notice of it was late, the message was still handed over, also in 6 of 6 attempts. That notice normally takes 0 to 2 milliseconds. The compose panel now reads the saved contacts last. The test waits for the save, and there are two of them: one where the notice never arrives, and one where the change happens during that last read. The first fails with the old code. The second fails if the panel ignores notices.
 
 The timing tests hold one step at a known point, so they do not depend on the computer's speed. With the guards they cover removed, all six fail. The key manager's late unlock failed its test before the fix.
 
@@ -141,7 +143,7 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 5. An existing encrypted email opens, disappears on locking, and returns on unlocking without reloading Gmail.
 6. An open email from a contact follows that contact being verified and unverified.
 
-**CI** passed for the first set of fixes, up to `aa7bdfc`. It has not run for the fixes from the independent review, which are not pushed yet.
+**CI** passed for the first set of fixes, up to `aa7bdfc`. It failed one browser test at `0eaf101`, the first run with the fixes from the independent review; see [Validation](#validation) for the cause and the fix. For later commits, see the checks on the pull request.
 
 ## Remaining risks
 
@@ -153,3 +155,4 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 6. **Keys are bytes in JavaScript memory while unlocked.** Code running on the extension's origin could copy them.
 7. **Recipient detection depends on Gmail's markup,** as seen on 23 December 2026. Google can change it. The recipient list is shown for checking before anything is encrypted.
 8. **History is limited.** Only the latest 20 key changes of each contact are kept.
+9. **The key manager still relies on the notice for the last few milliseconds.** A verification withdrawn in another window in that moment may not stop encrypted text from appearing in the key manager. It is not placed in an email from there; the user would have to copy it.

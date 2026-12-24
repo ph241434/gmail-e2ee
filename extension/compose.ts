@@ -11,7 +11,7 @@ import { encryptMessage } from "../src/pgp/message";
 import { ContactStore } from "../src/storage/contactStorage";
 import { element, frameId, onPageMessage, openUnlockWindow, postToPage, reportHeight } from "./frame";
 import { MAX_ARMORED_LENGTH } from "./protocol";
-import { loadUnlockedIdentity, onContactsChanged, onUnlockedIdentityChanged } from "./session";
+import { loadUnlockedIdentity, onContactsChanged, onUnlockedIdentityChanged, readUnlockedFingerprint } from "./session";
 
 // Compose frame: the message is typed here, on the extension's origin, and only the
 // encrypted result is handed to the Gmail page.
@@ -198,12 +198,11 @@ form.addEventListener("submit", async (event) => {
       text, resolution.ready.map((recipient) => recipient.key), identity.privateKey
     );
     // Encrypting takes a moment. Release the result only if everything it relied on still holds.
+    const stillUnlocked = await readUnlockedFingerprint() === identity.publicKey.fingerprint;
+    // Read last, from what is saved: the notice that a contact changed can arrive late or not at all.
     await assertRecipientsUnchanged(contacts, resolution.ready);
-    const now = await loadUnlockedIdentity();
-    const stillUnlocked = now?.publicKey.fingerprint === identity.publicKey.fingerprint;
-    releaseIdentity(now);
-    // The answers above may already be out of date when they arrive. Nothing can happen
-    // between this check and handing the message over.
+    // A lock or change noticed while those answers were on their way also counts. Nothing in
+    // this panel can run between this check and handing the message over.
     if (generation !== submittedIn) throw new Error(invalidatedBy);
     if (!stillUnlocked) throw new Error(LOCKED_MEANWHILE);
     if (armored.length > MAX_ARMORED_LENGTH) throw new Error("This message is too long to place in an email.");

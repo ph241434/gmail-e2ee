@@ -124,10 +124,18 @@ function hasExpired(stored: StoredIdentity): boolean {
   return age >= AUTO_LOCK_MINUTES * 60_000 || age < -60_000;
 }
 
-/** Locks every page if the time limit has passed, without loading any key. */
-export async function expireUnlockedIdentity(area: SessionArea = sessionArea()): Promise<void> {
+/** Whose identity is unlocked, without loading any key. Locks every page if the time limit has passed. */
+export async function readUnlockedFingerprint(area: SessionArea = sessionArea()): Promise<string | undefined> {
   const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
-  if (stored !== undefined && (!isStoredIdentity(stored) || hasExpired(stored))) await removeUnusable(stored, area);
+  if (stored === undefined) return undefined;
+  if (isStoredIdentity(stored) && !hasExpired(stored)) return stored.fingerprint;
+  await removeUnusable(stored, area);
+  return undefined;
+}
+
+/** Locks every page if the time limit has passed. */
+export async function expireUnlockedIdentity(area: SessionArea = sessionArea()): Promise<void> {
+  await readUnlockedFingerprint(area);
 }
 
 const EXPIRY_CHECK_MS = 30_000;

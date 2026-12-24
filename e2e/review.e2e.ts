@@ -33,6 +33,33 @@ async function holdSessionRead(view: View, nth: number): Promise<void> {
   }, nth);
 }
 
+/** Lets the panel's last read of the saved contacts finish, then holds its answer back until `letGo`. */
+async function holdLastContactRead(view: View): Promise<void> {
+  await view.locator("body").evaluate(() => {
+    const page = window as Held;
+    const area = chrome.storage.session as unknown as { get(key: string): Promise<unknown> };
+    const get = area.get.bind(area);
+    const gate = new Promise<void>((done) => { page.letGo = done; });
+    let reads = 0;
+    page.held = false;
+    area.get = async (key) => {
+      const answer = await get(key);
+      // The second read of the lock state comes right before the last read of the contacts.
+      if (key === "unlockedIdentity" && ++reads === 2) {
+        Object.defineProperty(IDBTransaction.prototype, "oncomplete", {
+          set(this: IDBTransaction, done: () => void) {
+            this.addEventListener("complete", () => {
+              page.held = true;
+              void gate.then(done);
+            });
+          }
+        });
+      }
+      return answer;
+    };
+  });
+}
+
 /** Makes the page's next WebCrypto call wait until `letGo`. */
 async function holdNextCrypto(
   page: Page,
@@ -216,24 +243,37 @@ test("3: an older copy of a revoked key cannot be used as an unsaved key", async
   await expect(manager.locator("#encrypt")).toBeDisabled();
 });
 
-test("5: a verification withdrawn just before the message is handed over still stops it", async ({ context, extensionId }) => {
-  const manager = await createIdentity(context, extensionId, "First", ME);
-  await addContact(manager, armorOf(await newKey(ALICE)), { verify: true });
-  const mail = await openMail(context, ME, [ALICE.email]);
-  await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
-  const frame = composeFrame(mail);
-  await writeMessage(frame, "not for an unverified key");
-  await expect(frame.locator("#compose-recipients")).toHaveValue(ALICE.email);
-  await holdSessionRead(frame, 2);
-  await frame.locator("#compose-encrypt").click();
-  await isHeld(frame);
-  await manager.locator("#verify-recipient-key").click();
-  await expect(manager.locator("#recipient-trust-status")).toHaveText("Unverified");
-  await letGo(frame);
-  await expect(frame.locator("#compose-problems")).toContainText("changed");
-  expect(await mail.locator("#body").textContent()).not.toContain("BEGIN PGP MESSAGE");
-  await expect(frame.locator("#compose-text")).toHaveValue("not for an unverified key");
-});
+for (const [when, hold, noticeLost] of [
+  ["just before the last check of the contacts, even if the notice of it is lost,", (frame: View) => holdSessionRead(frame, 2), true],
+  ["during the last check of the contacts", holdLastContactRead, false]
+] as const) {
+  test(`5: a verification withdrawn ${when} still stops the message`, async ({ context, extensionId }) => {
+    const manager = await createIdentity(context, extensionId, "First", ME);
+    await addContact(manager, armorOf(await newKey(ALICE)), { verify: true });
+    const mail = await openMail(context, ME, [ALICE.email]);
+    await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
+    const frame = composeFrame(mail);
+    await writeMessage(frame, "not for an unverified key");
+    await expect(frame.locator("#compose-recipients")).toHaveValue(ALICE.email);
+    if (noticeLost) {
+      await manager.evaluate(() => {
+        const area = chrome.storage.session as unknown as { set(items: object): Promise<void> };
+        const set = area.set.bind(area);
+        area.set = async (items) => { if (!("contactsChanged" in items)) await set(items); };
+      });
+    }
+    await hold(frame);
+    await frame.locator("#compose-encrypt").click();
+    await isHeld(frame);
+    await manager.locator("#verify-recipient-key").click();
+    // Not the "Unverified" label: that is shown at once, before the decision is saved.
+    await expect(manager.locator("#operation-status")).toHaveText("Contact verification cleared.");
+    await letGo(frame);
+    await expect(frame.locator("#compose-problems")).toContainText("changed");
+    expect(await mail.locator("#body").textContent()).not.toContain("BEGIN PGP MESSAGE");
+    await expect(frame.locator("#compose-text")).toHaveValue("not for an unverified key");
+  });
+}
 
 test("6: the page cannot add a recipient after the message was submitted", async ({ context, extensionId }) => {
   const manager = await createIdentity(context, extensionId, "First", ME);
