@@ -36,8 +36,12 @@ const ACCENT = "#176b87";
 /** A compose panel shorter than this scrolls inside itself rather than shrinking further. */
 const MIN_COMPOSE_FRAME_HEIGHT = 140;
 
-/** How long a compose panel has to start. It normally takes well under a second. */
-const START_TIMEOUT_MS = 10_000;
+/** How long a panel has to start. It normally takes well under a second, but an email can open many readers at once. */
+const COMPOSE_START_TIMEOUT_MS = 10_000;
+const VIEWER_START_TIMEOUT_MS = 30_000;
+
+/** Why a frame was given up: something on the page took it away, or its script never ran. */
+type FrameLoss = "blocked" | "not-started";
 
 interface MountedFrame {
   iframe: HTMLIFrameElement;
@@ -45,16 +49,19 @@ interface MountedFrame {
   input: PageToFrameMessage;
   /** The frame's content height, as it last reported it. */
   contentHeight: number;
+  /** The element on the page that the frame stands in for, hidden or folded away behind it. */
+  host: HTMLElement;
+  watch: FrameWatch;
   /** Compose frames only: the Gmail editor being replaced, and how to put encrypted text in it. */
-  compose?: {
-    box: HTMLElement;
-    close: () => void;
-    insert: (armored: string) => boolean;
-    /** The frame's script is running, so it no longer has to be given up on. */
-    started: () => void;
-    /** Something else on the page took the frame away. */
-    blocked: () => void;
-  };
+  compose?: { close: () => void; insert: (armored: string) => boolean };
+}
+
+interface FrameWatch {
+  /** The frame's script is running, so it no longer has to be given up on. */
+  started: () => void;
+  /** Gives the frame up. Does nothing once the watch has ended. */
+  lose: (reason: FrameLoss) => void;
+  stop: () => void;
 }
 
 const frames = new Map<string, MountedFrame>();
@@ -66,6 +73,32 @@ function createFrame(page: "viewer.html" | "compose.html", frameId: string, titl
   iframe.setAttribute(MARKER_ATTRIBUTE, "frame");
   iframe.style.cssText = `display:block;width:100%;height:${MIN_FRAME_HEIGHT}px;border:0;color-scheme:light;`;
   return iframe;
+}
+
+/**
+ * Calls `onLost` once if something else on the page takes the frame away, or if it never
+ * starts. Other extensions blank or remove foreign frames in tabs they control. Such a frame
+ * is given up, not reopened: keeping others out of the tab is their decision.
+ */
+function watchFrame(iframe: HTMLIFrameElement, startTimeout: number, onLost: (reason: FrameLoss) => void): FrameWatch {
+  const source = iframe.src;
+  const observer = new MutationObserver(() => {
+    if (iframe.hasAttribute("srcdoc") || iframe.src !== source) lose("blocked");
+  });
+  observer.observe(iframe, { attributes: true, attributeFilter: ["src", "srcdoc"] });
+  const timer = window.setTimeout(() => lose("not-started"), startTimeout);
+  let watching = true;
+  const stop = () => {
+    watching = false;
+    window.clearTimeout(timer);
+    observer.disconnect();
+  };
+  const lose = (reason: FrameLoss) => {
+    if (!watching) return;
+    stop();
+    onLost(reason);
+  };
+  return { started: () => window.clearTimeout(timer), lose, stop };
 }
 
 function createWrapper(kind: string): HTMLDivElement {
@@ -103,22 +136,26 @@ function createButton(label: string): HTMLButtonElement {
   return button;
 }
 
+const BLOCKED_BY = "probably by another extension, such as an AI assistant that controls this tab.";
 const NOT_ENCRYPTED = "Text you type below is not encrypted.";
-const BLOCKED_MESSAGE = "The encrypted panel was blocked, probably by another extension, such as an AI assistant that " +
-  `controls this tab. Anything typed in the panel is gone. ${NOT_ENCRYPTED}`;
-const NOT_STARTED_MESSAGE = `The encrypted panel did not open. Reload this page and try again. ${NOT_ENCRYPTED}`;
+/** Shown next to the Encrypt button, to explain why Gmail's own editor is back. */
+const COMPOSE_LOST: Record<FrameLoss, string> = {
+  "blocked": `The encrypted panel was blocked, ${BLOCKED_BY} Anything typed in the panel is gone. ${NOT_ENCRYPTED}`,
+  "not-started": `The encrypted panel did not open. Reload this page and try again. ${NOT_ENCRYPTED}`
+};
+/** Shown where the decrypted message would have been. */
+const VIEWER_LOST: Record<FrameLoss, string> = {
+  "blocked": `This encrypted message cannot be shown here. Its panel was blocked, ${BLOCKED_BY} To read it, reload this page once nothing else controls the tab.`,
+  "not-started": "The panel for this encrypted message did not open. Reload this page to try again."
+};
 
-/** Explains, next to the Encrypt button, why Gmail's own editor is back. */
-function showBlockedNotice(toolbar: HTMLElement, message: string, takeFocus: boolean): void {
+function createLostNotice(message: string, role: "alert" | "status"): HTMLDivElement {
   const notice = document.createElement("div");
   notice.setAttribute(MARKER_ATTRIBUTE, "blocked-notice");
-  notice.setAttribute("role", "alert");
+  notice.setAttribute("role", role);
   notice.textContent = message;
   notice.style.cssText = "margin:6px 0 0;padding:8px 10px;border:1px solid #c9d5de;border-left:4px solid #903a20;border-radius:6px;background:#fff;color:#903a20;font:600 12px/1.4 system-ui,sans-serif;";
-  toolbar.append(notice);
-  if (!takeFocus) return;
-  notice.tabIndex = -1;
-  notice.focus();
+  return notice;
 }
 
 /**
@@ -176,6 +213,15 @@ function mountViewer(block: ArmoredBlock): void {
   const frameId = newFrameId();
   const wrapper = createWrapper("viewer");
   const iframe = createFrame("viewer.html", frameId, "Decrypted message (Gmail E2EE)");
+  const watch = watchFrame(iframe, VIEWER_START_TIMEOUT_MS, (reason) => {
+    frames.delete(frameId);
+    iframe.remove();
+    const notice = createLostNotice(VIEWER_LOST[reason], "status");
+    notice.style.margin = "6px 8px";
+    // The button that shows the encrypted text stays, below the notice.
+    wrapper.prepend(notice);
+    if (!wrapper.isConnected) block.element.insertAdjacentElement("afterend", wrapper);
+  });
   wrapper.append(iframe);
   if (block.standalone) {
     // The element holds only ciphertext, so it can be folded away behind a toggle.
@@ -196,6 +242,8 @@ function mountViewer(block: ArmoredBlock): void {
   frames.set(frameId, {
     iframe,
     contentHeight: MIN_FRAME_HEIGHT,
+    host: block.element,
+    watch,
     input: { type: "gmail-e2ee:show", frameId, armored: block.armored, claimedSender: findSenderEmail(block.element) }
   });
 }
@@ -226,7 +274,7 @@ function mountComposeToolbar(box: HTMLElement): void {
  * which would save it to Google as a draft.
  */
 function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
-  if ([...frames.values()].some((frame) => frame.compose?.box === box)) return;
+  if ([...frames.values()].some((frame) => frame.host === box)) return;
   toolbar.querySelector(`[${MARKER_ATTRIBUTE}="blocked-notice"]`)?.remove();
   const frameId = newFrameId();
   const wrapper = createWrapper("compose");
@@ -246,27 +294,22 @@ function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
   for (let node = wrapper.parentElement; node && node !== document.body; node = node.parentElement) {
     if (getComputedStyle(node).overflowY !== "visible") observer.observe(node);
   }
-  // Gmail's editor is hidden behind this panel, so if something else on the page takes the
-  // panel away, the editor has to come back. Other extensions do this in tabs they control.
-  // The panel is given up, not reopened: keeping others out of the tab is their decision.
-  const giveUp = (message: string) => {
+  // Gmail's editor is hidden behind this panel, so it has to come back if the panel is lost.
+  const watch = watchFrame(iframe, COMPOSE_START_TIMEOUT_MS, (reason) => {
     // Someone may still be typing. Their next keys must not land in Gmail's editor, which
     // saves drafts to Google, or act on the mailbox behind it, so the notice takes the
     // focus, unless the user has already moved on to another field.
     const focused = document.activeElement;
     const takeFocus = !focused || focused === document.body || focused === iframe;
     close();
-    showBlockedNotice(toolbar, message, takeFocus);
-  };
-  const source = iframe.src;
-  const frameObserver = new MutationObserver(() => {
-    if (iframe.hasAttribute("srcdoc") || iframe.src !== source) giveUp(BLOCKED_MESSAGE);
+    const notice = createLostNotice(COMPOSE_LOST[reason], "alert");
+    toolbar.append(notice);
+    if (!takeFocus) return;
+    notice.tabIndex = -1;
+    notice.focus();
   });
-  frameObserver.observe(iframe, { attributes: true, attributeFilter: ["src", "srcdoc"] });
-  const startTimer = window.setTimeout(() => giveUp(NOT_STARTED_MESSAGE), START_TIMEOUT_MS);
   const close = () => {
-    window.clearTimeout(startTimer);
-    frameObserver.disconnect();
+    watch.stop();
     observer.disconnect();
     frames.delete(frameId);
     wrapper.remove();
@@ -288,12 +331,10 @@ function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
   frames.set(frameId, {
     iframe,
     contentHeight: MIN_FRAME_HEIGHT,
+    host: box,
+    watch,
     input: { type: "gmail-e2ee:compose", frameId, recipients: readRecipients(box) },
-    compose: {
-      box, close, insert,
-      started: () => window.clearTimeout(startTimer),
-      blocked: () => giveUp(BLOCKED_MESSAGE)
-    }
+    compose: { close, insert }
   });
 }
 
@@ -309,7 +350,7 @@ window.addEventListener("message", (event) => {
   if (!message || !frame || event.source !== frame.iframe.contentWindow) return;
   switch (message.type) {
     case "gmail-e2ee:ready":
-      frame.compose?.started();
+      frame.watch.started();
       frame.iframe.contentWindow?.postMessage(frame.input, EXTENSION_ORIGIN);
       break;
     case "gmail-e2ee:resize":
@@ -334,11 +375,15 @@ window.addEventListener("message", (event) => {
 function scan(): void {
   for (const [frameId, frame] of frames) {
     if (frame.iframe.isConnected) continue;
-    // If the editor is still there, only the panel was removed, not the whole compose window.
-    if (frame.compose?.box.isConnected) frame.compose.blocked();
-    else frames.delete(frameId);
+    // If what it stood in for is still there, only the panel was removed, not the whole email.
+    if (frame.host.isConnected) frame.watch.lose("blocked");
+    else {
+      frame.watch.stop();
+      frames.delete(frameId);
+    }
   }
-  const viewers = [...frames.values()].filter((frame) => !frame.compose).length;
+  // Readers that were blocked count too, or an email full of messages would keep opening more.
+  const viewers = document.querySelectorAll(`[${MARKER_ATTRIBUTE}="viewer"]`).length;
   if (viewers < MAX_VIEWERS) {
     for (const block of findArmoredBlocks(document.body, MAX_VIEWERS - viewers)) mountViewer(block);
   }
