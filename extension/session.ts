@@ -30,8 +30,8 @@ function sessionArea(): SessionArea {
 }
 
 /**
- * Runs one lock, unlock or expiry at a time across all of the extension's pages, so none
- * can happen between another's check and its write.
+ * Runs one unlock or expiry at a time across all of the extension's pages, so none can
+ * happen between another's check and its write. A lock does not wait for a turn.
  */
 async function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
   const locks = globalThis.navigator?.locks;
@@ -43,7 +43,7 @@ async function readLockMark(area: SessionArea): Promise<UnlockAttempt> {
   return typeof mark === "string" ? mark : undefined;
 }
 
-/** Notes the point an unlock starts from. Waits for a lock that is still being written. */
+/** Notes the point an unlock starts from. */
 export function beginUnlock(area: SessionArea = sessionArea()): Promise<UnlockAttempt> {
   return oneAtATime(() => readLockMark(area));
 }
@@ -62,6 +62,11 @@ export function publishUnlockedIdentity(
     await assertCurrent();
     if (await readLockMark(area) !== attempt) throw new LockedMeanwhileError();
     await saveUnlockedIdentity(identity, area);
+    // A lock does not wait for its turn, so one can land between that check and the save.
+    if (await readLockMark(area) !== attempt) {
+      await area.remove(SESSION_KEY);
+      throw new LockedMeanwhileError();
+    }
   });
 }
 
@@ -99,12 +104,13 @@ export async function loadUnlockedIdentity(area: SessionArea = sessionArea()): P
   }
 }
 
-/** Locks every page, and any unlock that is still in progress. */
-export function clearUnlockedIdentity(area: SessionArea = sessionArea()): Promise<void> {
-  return oneAtATime(async () => {
-    await area.set({ [LOCK_MARK_KEY]: crypto.randomUUID() });
-    await area.remove(SESSION_KEY);
-  });
+/**
+ * Locks every page, and any unlock that is still in progress. Both requests leave at once,
+ * before anything is waited for: the page that asks may be closed or reloaded in the same
+ * moment, and whatever it still had to do is then lost.
+ */
+export async function clearUnlockedIdentity(area: SessionArea = sessionArea()): Promise<void> {
+  await Promise.all([area.set({ [LOCK_MARK_KEY]: crypto.randomUUID() }), area.remove(SESSION_KEY)]);
 }
 
 /** Removes an expired or unreadable identity, but never one that has replaced it meanwhile. */

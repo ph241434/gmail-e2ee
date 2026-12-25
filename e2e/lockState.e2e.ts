@@ -1,6 +1,13 @@
+import type { Worker } from "@playwright/test";
 import { createIdentity, expect, PASSPHRASE, test } from "./fixtures";
 
 const AUTO_LOCK_ALARM = "gmail-e2ee-auto-lock";
+
+/** Whether the unlocked identity is still stored, whatever a page shows at the moment. */
+const isUnlocked = (background: Worker) => background.evaluate(async () => {
+  const area = chrome.storage.session as unknown as { get(key: string): Promise<object> };
+  return "unlockedIdentity" in await area.get("unlockedIdentity");
+});
 
 test("the key manager opens on install and creates an identity", async ({ context, extensionId }) => {
   // Installing the extension opens the key manager by itself.
@@ -54,4 +61,33 @@ test("a locked key manager stays locked after a reload, an unlocked one stays un
   await expect(manager.locator("#vault-status")).toHaveText("Vault locked");
   await manager.reload();
   await expect(manager.locator("#vault-status")).toHaveText("Vault locked");
+});
+
+test("Lock in the popup counts even if the popup closes in the same moment", async ({ context, extensionId, background }) => {
+  await createIdentity(context, extensionId, "Pavel Test", "pavel@example.test");
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(popup.locator("#lock-status")).toHaveText("Unlocked");
+  expect(await isUnlocked(background)).toBe(true);
+  await popup.evaluate(() => {
+    document.querySelector<HTMLButtonElement>("#lock")!.click();
+    location.href = "about:blank";
+  });
+  await expect.poll(() => isUnlocked(background)).toBe(false);
+});
+
+test("Lock in the key manager survives a reload, even while another window is busy", async ({ context, extensionId, background }) => {
+  const manager = await createIdentity(context, extensionId, "Pavel Test", "pavel@example.test");
+  const other = await context.newPage();
+  await other.goto(`chrome-extension://${extensionId}/popup.html`);
+  // The other window is unlocking or checking the time limit, and takes long over it.
+  await other.evaluate(() => new Promise<void>((started) => {
+    void navigator.locks.request("gmail-e2ee-session", () => new Promise<void>(() => started()));
+  }));
+  await manager.locator("#vault-action").click();
+  await expect(manager.locator("#vault-status")).toHaveText("Vault locked");
+  await manager.reload();
+  await expect.poll(() => isUnlocked(background)).toBe(false);
+  await expect(manager.locator("#vault-status")).toHaveText("Vault locked");
+  await expect(other.locator("#lock-status")).toHaveText("Locked");
 });

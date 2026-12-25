@@ -96,6 +96,33 @@ describe("extension session storage", () => {
     expect(await loadUnlockedIdentity(area)).toBeDefined();
   });
 
+  test("a lock does not wait for a turn, and wins against an unlock that is being saved", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    // Everything is asked for before the first answer, so a page that goes away has locked all the same.
+    const asked: string[] = [];
+    const watched: SessionArea = {
+      ...area,
+      set: (items) => { asked.push(...Object.keys(items)); return area.set(items); },
+      remove: (key) => { asked.push(key); return area.remove(key); }
+    };
+    await saveUnlockedIdentity(identity, area);
+    const locking = clearUnlockedIdentity(watched);
+    expect(asked).toEqual([LOCK_MARK_KEY, SESSION_KEY]);
+    await locking;
+
+    // The lock lands after the unlock has checked for one, just before it saves.
+    const attempt = await beginUnlock(area);
+    const lateLock: SessionArea = {
+      ...area,
+      set: async (items) => {
+        await clearUnlockedIdentity(area);
+        await area.set(items);
+      }
+    };
+    await expect(publishUnlockedIdentity(identity, attempt, async () => undefined, lateLock)).rejects.toBeInstanceOf(LockedMeanwhileError);
+    expect(await loadUnlockedIdentity(area)).toBeUndefined();
+  });
+
   test("a change to the session is told apart as a lock, another identity, or the same one again", async () => {
     const [first, second] = await Promise.all(["a@example.test", "b@example.test"].map((email) =>
       createIdentityVault({ name: "Pavel", email }, PASSPHRASE)));
