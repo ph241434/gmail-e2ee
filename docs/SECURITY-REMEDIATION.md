@@ -111,6 +111,18 @@ Decided by the project owner on 24 December 2026, as the independent review reco
 
 Unit tests are in `tests/replacedKeys.test.ts` and browser tests in `e2e/replacedKeys.e2e.ts`. Ten safeguards were taken out one at a time, and each time at least one unit test failed.
 
+## Compose panel blocked by another extension
+
+A test in real Gmail on 24 December 2026 found the compose panel blank, with Gmail's editor hidden and no explanation.
+
+**Cause.** While ChatGPT's browser extension (version 1.26.1217) controls a tab, it gives every other extension's frame an empty `srcdoc`, which replaces the frame's content. This project's code never sets `srcdoc`. Running that extension's own script on the local test page gave the reported result exactly: a 60-pixel blank frame at `about:srcdoc`. It was not watched happening in real Gmail. Claude's browser extension removes such frames instead, which was seen there. With neither interfering, the panel opened correctly in real Gmail.
+
+**What was wrong here.** The panel was lost safely, since no text left it. But Gmail's editor stayed hidden, and nothing said why.
+
+**Fix.** The editor now comes back, with a notice that text typed there is not encrypted. The same happens if the panel does not start within 10 seconds. The block itself is not worked around, because it also keeps an AI assistant from reading the panel. Details are in the [extension design](EXTENSION-DESIGN.md#writing-a-message).
+
+The tests are in `e2e/blockedPanel.e2e.ts`. Eight parts of the fix were taken out one at a time, and each time a test failed. One of the tests had to be made stricter first: it had missed the part that keeps the focus out of Gmail's editor. The fix has not been tried in real Gmail yet.
+
 ## Validation
 
 Run on 24 December 2026 on Windows 11. The final counts are for the finished code.
@@ -120,7 +132,7 @@ Run on 24 December 2026 on Windows 11. The final counts are for the finished cod
 | Type checking | `npm run typecheck` | Passed |
 | Unit and integration tests | `npm test` | 189 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 52 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 58 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
@@ -157,7 +169,7 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 
 1. Reload the extension at `chrome://extensions` in each Chrome profile, because it was rebuilt after this check, then reload Gmail. The fixes for the independent review have not been tried in real Gmail at all.
 2. The key manager still lists the contacts.
-3. With To, an unfinished CC and a BCC filled in, the panel lists To and CC but not BCC.
+3. In a tab that no AI assistant controls, with To, an unfinished CC and a BCC filled in, the panel opens and lists To and CC but not BCC.
 4. An address that is not a contact is refused, and the typed text stays.
 5. An existing encrypted email opens, disappears on locking, and returns on unlocking without reloading Gmail.
 6. An open email from a contact follows that contact being verified and unverified.
