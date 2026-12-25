@@ -24,7 +24,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 201 unit tests, plus 74 browser tests that load the built extension into Chromium
+- 223 unit tests, plus 86 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -88,13 +88,18 @@ Lock zeroes the private key's secret parameters through OpenPGP.js and drops eve
 
 **Rotate key** (under Advanced key options, while unlocked) generates a new key for the same name and email and re-seals the vault with the old key kept as a retired key. Retired keys are tried when decrypting and are never used to sign. Contacts must import and verify the new public key. **Replace vault**, by contrast, starts a new identity and discards the old keys.
 
+**Change passphrase** (in the same place, also while unlocked) asks for the current passphrase and twice for the new one. It seals the same current and retired keys again with a fresh salt and IV, opens the result and compares every key before saving it, and then locks every window that shares the unlocked identity. The fingerprint, the public key, contacts and their verification do not change, and earlier mail stays readable. Nothing is saved if the vault was changed or the identity was locked in another window meanwhile, or if the write fails; the old passphrase then stays valid. Two things it cannot do:
+
+- **Backups made earlier keep the passphrase they were made with.** Download a new backup afterwards. Restoring an earlier one brings its old passphrase back.
+- **It does not make an old copy safe.** Whoever has an earlier copy of the vault and its old passphrase can still open that copy. If that may have happened, rotate the key too.
+
 The passphrase policy requires 12 to 1,024 characters. A forgotten passphrase cannot be recovered.
 
 ### Backup, restore, export and import
 
 Everything is under **Backup and import** (`src/pgp/identityBackup.ts`):
 
-- **Download backup** saves the sealed vault as a JSON file. It contains no unencrypted key material and opens only with the vault passphrase, so it is as strong as that passphrase. Retired keys are included.
+- **Download backup** saves the sealed vault as a JSON file. It contains no unencrypted key material and opens only with the passphrase the vault has at that moment, so it is as strong as that passphrase. Changing the vault passphrase later does not change files you already have. Retired keys are included.
 - **Restore backup** opens the file with its passphrase first and saves it only if that succeeds, so a damaged file or wrong passphrase can never replace a working vault.
 - **Export private key** writes the current key as a standard armored private key protected by a passphrase you choose, for `gpg --import` or another OpenPGP app. Retired keys are not included. The export avoids salt and IV values that look like text, which GnuPG 2.4.8 was seen to mishandle after a batch import. This removes one cause of failure; see the known issue under Interoperability for another.
 - **Import key** takes an existing armored private key, for example from `gpg --export-secret-keys --armor`, unlocks it with its own passphrase if it has one, and seals it in a new vault. Only version 4 keys with valid signing and encryption keys are accepted.
@@ -227,7 +232,7 @@ npm run test:e2e
 3. To write to someone else, open **Public key text** on the **Encrypt to** card, paste their armored public key, select **Import recipient key**, optionally **Save as contact**, compare the fingerprint with them, and tick the checkbox. To include more people, list the emails of other verified contacts in **Also send to**.
 4. To read their reply, import their key on the **Expected signer** card the same way, paste their message, and select **Decrypt and verify**.
 
-Under **Advanced key options** you can use a temporary identity that is never saved, rotate your key, or replace or delete the saved vault. Under **Backup and import** you can download or restore a backup, export your key for other OpenPGP apps, or import a key you already have.
+Under **Advanced key options** you can use a temporary identity that is never saved, change your passphrase, rotate your key, or replace or delete the saved vault. Under **Backup and import** you can download or restore a backup, export your key for other OpenPGP apps, or import a key you already have.
 
 The old RSA prototype's data (`gmail-e2ee` and `gmail-e2ee-contacts` databases) is left untouched and is not read by this branch.
 
@@ -257,7 +262,7 @@ src/
   pgp/
     keys.ts                     pinned OpenPGP config, key generation, public-key parsing, fingerprints
     identityBackup.ts           backup, restore, private-key export and import
-    identityVault.ts            passphrase-sealed identity key, rotation, retired keys
+    identityVault.ts            passphrase-sealed identity key, passphrase change, rotation, retired keys
     message.ts                  sign-then-encrypt and decrypt-and-verify
   storage/
     contactStorage.ts           IndexedDB contacts with revision checks

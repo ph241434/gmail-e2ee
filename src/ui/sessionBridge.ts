@@ -33,6 +33,13 @@ export interface SessionBridge {
    * page can lock or share an identity between that check and the write.
    */
   save(identity: UnlockedIdentity, attempt: UnlockAttempt, assertCurrent: () => Promise<void>): Promise<void>;
+  /**
+   * Runs `commit`, which saves a change to the vault, and then locks every page, as one step.
+   * Refuses with LockedMeanwhileError, without running `commit`, if the identity was locked
+   * since `attempt`. If `commit` fails, nothing is locked. An unlock that began before this
+   * cannot be shared afterwards.
+   */
+  commitAndLock(attempt: UnlockAttempt, commit: () => Promise<void>): Promise<void>;
   clear(): Promise<void>;
   /** Calls `listener` when any page unlocks, locks or switches the identity. */
   subscribe(listener: (change: SessionChange) => void): void;
@@ -47,6 +54,7 @@ const memoryOnly: SessionBridge = {
   load: async () => undefined,
   beginUnlock: async () => undefined,
   save: async (_identity, _attempt, assertCurrent) => assertCurrent(),
+  commitAndLock: async (_attempt, commit) => commit(),
   clear: async () => undefined,
   subscribe: () => undefined,
   announceContactsChanged: async () => undefined,

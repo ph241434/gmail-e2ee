@@ -35,14 +35,16 @@ async function holdNextLockCheck(view: Page | FrameLocator): Promise<void> {
   await expect.poll(() => view.locator("body").evaluate(() => (window as Held).held)).toBe(true);
 }
 
-/** Makes the page's next WebCrypto call wait until `letGo` is called. */
-async function holdNextCrypto(page: Page): Promise<void> {
-  await page.evaluate(() => {
+/** Makes the page's next WebCrypto call, or its next one of the given kind, wait until `letGo` is called. */
+async function holdNextCrypto(
+  page: Page, kinds = ["importKey", "deriveKey", "deriveBits", "digest", "sign", "verify", "encrypt", "decrypt"]
+): Promise<void> {
+  await page.evaluate((kinds) => {
     const held = window as Held;
     held.held = false;
     const gate = new Promise<void>((done) => { held.letGo = done; });
     const methods = SubtleCrypto.prototype as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-    for (const name of ["importKey", "deriveKey", "deriveBits", "digest", "sign", "verify", "encrypt", "decrypt"]) {
+    for (const name of kinds) {
       const original = methods[name];
       methods[name] = async function (...args) {
         held.held = true;
@@ -50,7 +52,7 @@ async function holdNextCrypto(page: Page): Promise<void> {
         return original.apply(this, args);
       };
     }
-  });
+  }, kinds);
 }
 
 const isHeld = (page: Page) => expect.poll(() => page.evaluate(() => (window as Held).held)).toBe(true);
@@ -208,4 +210,149 @@ test("message boxes never use the browser's spell checker or writing help", asyn
     expect(await box.evaluate((input: HTMLTextAreaElement) => input.spellcheck)).toBe(false);
     await expect(box).toHaveAttribute("writingsuggestions", "false");
   }
+});
+
+const NEW_PASSPHRASE = "a completely different one";
+
+/** Starts a passphrase change, and stops it once the new vault is sealed but not yet saved. */
+async function startPassphraseChange(manager: Page, next = NEW_PASSPHRASE): Promise<void> {
+  await holdNextCrypto(manager, ["encrypt"]);
+  await manager.locator("#advanced-key-options > summary").click();
+  await manager.locator("#current-passphrase").fill(PASSPHRASE);
+  await manager.locator("#changed-passphrase").fill(next);
+  await manager.locator("#confirm-passphrase").fill(next);
+  await manager.locator("#change-passphrase").click();
+  await isHeld(manager);
+}
+
+async function expectOnlyThisOpens(manager: Page, passphrase: string, refused: string): Promise<void> {
+  await expect(manager.locator("#vault-status")).toHaveText("Vault locked");
+  await manager.locator("#vault-passphrase").fill(refused);
+  await manager.locator("#vault-action").click();
+  await expect(manager.locator("#operation-status")).toContainText("Unable to unlock");
+  await manager.locator("#vault-passphrase").fill(passphrase);
+  await manager.locator("#vault-action").click();
+  await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");
+}
+
+const NOT_CHANGED = "This window did not change your passphrase.";
+
+test("locking while the passphrase is being changed wins, and the old passphrase stays", async ({ context, extensionId }) => {
+  const manager = await createIdentity(context, extensionId, "First", ME);
+  const popup = await openPopup(manager, extensionId);
+  await startPassphraseChange(manager);
+  await popup.locator("#lock").click();
+  await expect(manager.locator("#vault-status")).toHaveText("Vault locked");
+  await letGo(manager);
+  await expect(manager.locator("#operation-status")).toContainText(NOT_CHANGED);
+  await expectOnlyThisOpens(manager, PASSPHRASE, NEW_PASSPHRASE);
+});
+
+test("a lock in the last instant before the new passphrase is saved also wins", async ({ context, extensionId }) => {
+  const manager = await createIdentity(context, extensionId, "First", ME);
+  const popup = await openPopup(manager, extensionId);
+  await startPassphraseChange(manager);
+  // The popup is in the middle of locking: it holds the turn, but has not written anything yet.
+  await popup.evaluate(() => new Promise<void>((started) => {
+    void navigator.locks.request("gmail-e2ee-session", () => new Promise<void>((done) => {
+      (window as Held).letGo = done;
+      started();
+    }));
+  }));
+  await manager.evaluate(() => (window as Held).letGo!());
+  // The change has passed every check of its own and now waits for its turn to save.
+  await expect.poll(() => popup.evaluate(async () => (await navigator.locks.query()).pending!.length)).toBe(1);
+  await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");
+  await popup.evaluate(async () => {
+    await chrome.storage.session.set({ lockMark: crypto.randomUUID() });
+    await chrome.storage.session.remove("unlockedIdentity");
+    (window as Held).letGo!();
+  });
+  await expect(manager.locator("#operation-status")).toContainText(NOT_CHANGED);
+  await expectOnlyThisOpens(manager, PASSPHRASE, NEW_PASSPHRASE);
+});
+
+test("an unlock that began with the old passphrase cannot finish after the change", async ({ context, extensionId }) => {
+  const manager = await createIdentity(context, extensionId, "First", ME);
+  const popup = await openPopup(manager, extensionId);
+  await popup.locator("#lock").click();
+  await holdNextCrypto(popup, ["deriveKey"]);
+  await popup.locator("#unlock-passphrase").fill(PASSPHRASE);
+  await popup.locator("#unlock").click();
+  await isHeld(popup);
+
+  await manager.locator("#vault-passphrase").fill(PASSPHRASE);
+  await manager.locator("#vault-action").click();
+  await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");
+  await startPassphraseChange(manager);
+  await letGo(manager);
+  await expect(manager.locator("#operation-status")).toContainText("Vault passphrase changed");
+  await letGo(popup);
+  await expect(popup.locator("#popup-message")).toContainText("in another window");
+  await expect(popup.locator("#lock-status")).toHaveText("Locked");
+  await expectOnlyThisOpens(manager, NEW_PASSPHRASE, PASSPHRASE);
+});
+
+test("a key rotated in another window during the change is kept", async ({ context, extensionId }) => {
+  const manager = await createIdentity(context, extensionId, "First", ME);
+  const other = await context.newPage();
+  await other.goto(manager.url());
+  await expect(other.locator("#vault-status")).toHaveText("Vault unlocked");
+  await startPassphraseChange(manager);
+  await other.locator("#advanced-key-options > summary").click();
+  await other.locator("#rotate-passphrase").fill(PASSPHRASE);
+  await other.locator("#rotate-key").click();
+  await other.locator("#confirm-vault-action").click();
+  await expect(other.locator("#operation-status")).toContainText("Key rotated");
+  const rotated = (await other.locator("#identity-fingerprint").textContent())!;
+
+  await letGo(manager);
+  await expect(manager.locator("#identity-fingerprint")).toHaveText(rotated);
+  await manager.locator("#vault-action").click();
+  await expectOnlyThisOpens(manager, PASSPHRASE, NEW_PASSPHRASE);
+  await expect(manager.locator("#identity-fingerprint")).toHaveText(rotated);
+});
+
+test("a vault that was replaced without any notice yet is not overwritten", async ({ context, extensionId }) => {
+  const manager = await createIdentity(context, extensionId, "First", ME);
+  await startPassphraseChange(manager);
+  // Another window has saved something else, and has not got round to telling anyone.
+  const replaced = await manager.evaluate(() => new Promise<string>((resolve, reject) => {
+    const open = indexedDB.open("gmail-e2ee-openpgp");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const store = open.result.transaction("identity-vault", "readwrite").objectStore("identity-vault");
+      const get = store.get("default");
+      get.onsuccess = () => {
+        const other = { ...get.result, iv: "AAAAAAAAAAAAAAAA" };
+        store.put(other, "default").onsuccess = () => resolve(JSON.stringify(other));
+      };
+      store.transaction.oncomplete = () => open.result.close();
+    };
+  }));
+  await letGo(manager);
+  await expect(manager.locator("#operation-status")).toContainText("changed in another window");
+  await expect(manager.locator("#operation-status")).toContainText(NOT_CHANGED);
+  await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");
+  expect(await manager.evaluate(() => new Promise<string>((resolve) => {
+    const open = indexedDB.open("gmail-e2ee-openpgp");
+    open.onsuccess = () => {
+      const get = open.result.transaction("identity-vault").objectStore("identity-vault").get("default");
+      get.onsuccess = () => { open.result.close(); resolve(JSON.stringify(get.result)); };
+    };
+  }))).toBe(replaced);
+});
+
+test("of two windows changing the passphrase, the one that saves first decides", async ({ context, extensionId }) => {
+  const manager = await createIdentity(context, extensionId, "First", ME);
+  const other = await context.newPage();
+  await other.goto(manager.url());
+  await expect(other.locator("#vault-status")).toHaveText("Vault unlocked");
+  await startPassphraseChange(manager, "the slower window's choice");
+  await startPassphraseChange(other);
+  await letGo(other);
+  await expect(other.locator("#operation-status")).toContainText("Vault passphrase changed");
+  await letGo(manager);
+  await expect(manager.locator("#operation-status")).toContainText(NOT_CHANGED);
+  await expectOnlyThisOpens(manager, NEW_PASSPHRASE, "the slower window's choice");
 });

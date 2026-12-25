@@ -113,6 +113,27 @@ export async function clearUnlockedIdentity(area: SessionArea = sessionArea()): 
   await Promise.all([area.set({ [LOCK_MARK_KEY]: crypto.randomUUID() }), area.remove(SESSION_KEY)]);
 }
 
+/**
+ * Saves a change to the vault and locks every page, unless the identity was locked since
+ * `attempt`. A lock that lands while `commit` is already saving changes nothing: every
+ * page ends up locked either way.
+ */
+export function commitAndLock(
+  attempt: UnlockAttempt,
+  commit: () => Promise<void>,
+  area: SessionArea = sessionArea()
+): Promise<void> {
+  return oneAtATime(async () => {
+    // The time limit locks without leaving a mark, so look for both. An expired identity may still be
+    // there; it is removed elsewhere, because removing it needs the turn that is held here.
+    const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
+    const unlocked = isStoredIdentity(stored) && !hasExpired(stored);
+    if (!unlocked || await readLockMark(area) !== attempt) throw new LockedMeanwhileError();
+    await commit();
+    await clearUnlockedIdentity(area);
+  });
+}
+
 /** Removes an expired or unreadable identity, but never one that has replaced it meanwhile. */
 function removeUnusable(unusable: unknown, area: SessionArea): Promise<void> {
   return oneAtATime(async () => {
@@ -191,6 +212,7 @@ export const chromeSessionBridge: SessionBridge = {
   load: () => loadUnlockedIdentity(),
   beginUnlock: () => beginUnlock(),
   save: (identity, attempt, assertCurrent) => publishUnlockedIdentity(identity, attempt, assertCurrent),
+  commitAndLock: (attempt, commit) => commitAndLock(attempt, commit),
   clear: () => clearUnlockedIdentity(),
   subscribe: onUnlockedIdentityChanged,
   announceContactsChanged: () => announceContactsChanged(),

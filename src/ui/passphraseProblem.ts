@@ -12,18 +12,22 @@ export function clearPassphraseProblem(input: HTMLInputElement): void {
   input.removeAttribute("aria-describedby");
 }
 
-function showPassphraseProblem(input: HTMLInputElement): void {
+/** Marks the field and says why. Without a message, explains what the browser's own rules found. */
+export function showPassphraseProblem(input: HTMLInputElement, message?: string): void {
   clearPassphraseProblem(input);
   const problem = document.createElement("p");
   problem.id = problemId(input);
   problem.className = "field-problem";
   problem.setAttribute("role", "alert");
-  problem.textContent = input.validity.valueMissing
+  problem.textContent = message ?? (input.validity.valueMissing
     ? "Enter the passphrase."
-    : `The passphrase must have at least ${input.minLength} characters.`;
+    : `The passphrase must have at least ${input.minLength} characters.`);
   input.setAttribute("aria-invalid", "true");
   input.setAttribute("aria-describedby", problem.id);
   input.insertAdjacentElement("afterend", problem);
+  // The browser goes to the first rejected field only with its own message. Several fields
+  // can be rejected at once, and the user should start at the first.
+  if (message !== undefined || input.form?.querySelector(":invalid") === input) input.focus();
 }
 
 /** Shows one message per rejected submission, until the user types again. Covers every required passphrase field on the page. */
@@ -32,9 +36,6 @@ export function explainPassphraseProblems(): void {
     input.addEventListener("invalid", (event) => {
       event.preventDefault();
       showPassphraseProblem(input);
-      // The browser does this only with its own message. If an earlier field is also missing,
-      // it still takes the user to that one.
-      input.focus();
     });
     input.addEventListener("input", () => clearPassphraseProblem(input));
   }

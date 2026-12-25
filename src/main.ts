@@ -1,5 +1,6 @@
 import "./style.css";
 import {
+  changeVaultPassphrase,
   createIdentityVault,
   createTemporaryIdentity,
   IDENTITY_VAULT_MAX_PASSPHRASE_LENGTH,
@@ -29,7 +30,7 @@ import {
 import { isPublicKeyVerified } from "./trust/publicKeyTrust";
 import { getVaultView, KeySession, type ActiveKeySource } from "./ui/keySession";
 import { ContactController } from "./ui/contactController";
-import { clearPassphraseProblem, explainPassphraseProblems } from "./ui/passphraseProblem";
+import { clearPassphraseProblem, explainPassphraseProblems, showPassphraseProblem } from "./ui/passphraseProblem";
 import { getSessionBridge, LockedMeanwhileError, type SessionChange, type UnlockAttempt } from "./ui/sessionBridge";
 
 const TEMPORARY_IDENTITY = { name: "Temporary identity", email: "temporary@example.invalid" };
@@ -130,6 +131,22 @@ app.innerHTML = `
           <button id="generate-keys" class="secondary-button" type="button">Use a temporary identity</button>
           <button id="delete-vault" class="danger-button" type="button" hidden>Delete vault</button>
         </div>
+        <form id="change-passphrase-form" class="vault-controls" hidden>
+          <div class="passphrase-field">
+            <label for="current-passphrase">Current vault passphrase</label>
+            <input id="current-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
+          </div>
+          <div class="passphrase-field">
+            <label for="changed-passphrase">New passphrase</label>
+            <input id="changed-passphrase" ${passphraseAttributes}>
+          </div>
+          <div class="passphrase-field">
+            <label for="confirm-passphrase">New passphrase again</label>
+            <input id="confirm-passphrase" ${passphraseAttributes}>
+          </div>
+          <button id="change-passphrase" class="secondary-button" type="submit">Change passphrase</button>
+          <p class="form-note">Your keys, contacts and mail stay as they are, and you unlock again with the new passphrase. Backups you already have still open only with the passphrase they were made with. A forgotten passphrase cannot be recovered.</p>
+        </form>
         <form id="rotate-key-form" class="vault-controls" hidden>
           <div class="passphrase-field">
             <label for="rotate-passphrase">Vault passphrase, to rotate your key</label>
@@ -267,6 +284,11 @@ const backupControls = [
   exportPassphraseInput, getElement<HTMLButtonElement>("export-key"),
   importKeyTextInput, importKeyPassphraseInput, importVaultPassphraseInput, getElement<HTMLButtonElement>("import-key")
 ];
+const changePassphraseForm = getElement<HTMLFormElement>("change-passphrase-form");
+const changePassphraseButton = getElement<HTMLButtonElement>("change-passphrase");
+const currentPassphraseInput = getElement<HTMLInputElement>("current-passphrase");
+const changedPassphraseInput = getElement<HTMLInputElement>("changed-passphrase");
+const confirmPassphraseInput = getElement<HTMLInputElement>("confirm-passphrase");
 const replaceVaultForm = getElement<HTMLFormElement>("replace-vault-form");
 const replaceVaultButton = getElement<HTMLButtonElement>("replace-vault");
 const replaceNameInput = getElement<HTMLInputElement>("replace-name");
@@ -481,6 +503,55 @@ rotateKeyForm.addEventListener("submit", async (event) => {
     focusVaultControl();
   });
 });
+
+changePassphraseForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (isBusy || !storageReady || session.source !== "vault") return;
+  // Read now, because a lock from another window empties the fields.
+  const [current, changed, repeated] =
+    [currentPassphraseInput, changedPassphraseInput, confirmPassphraseInput].map((input) => input.value);
+  if (changed === current) {
+    showPassphraseProblem(changedPassphraseInput, "Choose a passphrase that is different from the current one.");
+    return;
+  }
+  if (changed !== repeated) {
+    showPassphraseProblem(confirmPassphraseInput, "The two new passphrases are not the same.");
+    return;
+  }
+  const replaces = savedVault;
+  await runOperation("Changing passphrase...", async () => {
+    let saved = false;
+    try {
+      const attempt = await getSessionBridge().beginUnlock();
+      const resealed = await whileUnlocked(async () => {
+        const vault = await loadIdentityVault();
+        if (!isSameVault(vault, replaces)) {
+          savedVault = vault;
+          throw new IdentityVaultConflictError();
+        }
+        return changeVaultPassphrase(vault, current, changed);
+      });
+      await getSessionBridge().commitAndLock(attempt, async () => {
+        await storeVault(resealed, replaces);
+        saved = true;
+      });
+    } catch (error) {
+      if (!saved) throw new Error(`${formatError(error)} This window did not change your passphrase.`);
+      clearActiveKeys(false);
+      setStatus("Vault passphrase changed, but other windows could not be locked. Close them, or lock them with the toolbar button.");
+      return;
+    }
+    clearActiveKeys(false);
+    // Without a shared session, another tab of the plain web page has its own copy, as with Lock.
+    const locked = getSessionBridge().shared ? "everything is locked" : "this window is locked";
+    setStatus(`Vault passphrase changed, and ${locked}. Unlock with the new passphrase, then download a new backup: earlier backups still need the old one.`);
+  });
+  // Locked now if it worked. Otherwise the emptied form is still there to try again.
+  if (changePassphraseForm.hidden) focusVaultControl();
+  else currentPassphraseInput.focus();
+});
+
+changedPassphraseInput.addEventListener("input", () => clearPassphraseProblem(confirmPassphraseInput));
 
 decryptButton.addEventListener("click", async () => {
   if (!session.canDecrypt) return;
@@ -765,6 +836,11 @@ function renderControls(): void {
   downloadBackupButton.hidden = savedVault === undefined;
   exportKeyForm.hidden = !session.identity;
   for (const control of backupControls) control.disabled = isBusy || !storageReady;
+  changePassphraseForm.hidden = !view.canChangePassphrase;
+  changePassphraseButton.disabled = isBusy || !storageReady;
+  for (const input of [currentPassphraseInput, changedPassphraseInput, confirmPassphraseInput]) {
+    input.disabled = isBusy || changePassphraseForm.hidden || !storageReady;
+  }
   rotateKeyForm.hidden = !view.canRotateKey;
   rotateKeyButton.disabled = isBusy || !storageReady;
   rotatePassphraseInput.disabled = isBusy || rotateKeyForm.hidden || !storageReady;

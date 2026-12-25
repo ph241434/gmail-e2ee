@@ -67,6 +67,13 @@ export class IdentityVaultUnlockError extends Error {
   }
 }
 
+export class IdentityVaultVerificationError extends Error {
+  constructor() {
+    super("The newly sealed vault did not pass its check, so it was not used.");
+    this.name = "IdentityVaultVerificationError";
+  }
+}
+
 export class RetiredKeyLimitError extends Error {
   constructor() {
     super(`This vault already keeps ${IDENTITY_VAULT_MAX_RETIRED_KEYS} earlier keys. Rotating again would remove the oldest, and mail encrypted to it could no longer be read.`);
@@ -126,6 +133,34 @@ export async function rotateIdentityVault(
   }
 }
 
+/**
+ * Seals the same keys under a new passphrase, with a fresh salt and IV. Nothing else about
+ * the identity changes. The result is opened again and compared key by key before it is
+ * returned, so a caller never saves a vault that the new passphrase does not open.
+ */
+export async function changeVaultPassphrase(
+  candidate: unknown,
+  currentPassphrase: string,
+  newPassphrase: string
+): Promise<IdentityVault> {
+  validatePassphrase(newPassphrase);
+  if (newPassphrase === currentPassphrase) {
+    throw new IdentityVaultPassphraseError("The new passphrase must be different from the current one.");
+  }
+  // Private copies, so an identity the caller has unlocked is neither used nor released.
+  const before = await unlockIdentityVault(candidate, currentPassphrase);
+  let after: UnlockedIdentity | undefined;
+  try {
+    const vault = await sealIdentity(before, newPassphrase);
+    after = await unlockIdentityVault(vault, newPassphrase).catch(() => undefined);
+    if (!after || !holdsSameSecretKeys(before, after)) throw new IdentityVaultVerificationError();
+    return vault;
+  } finally {
+    releaseIdentity(before);
+    releaseIdentity(after);
+  }
+}
+
 export async function unlockIdentityVault(candidate: unknown, passphrase: string): Promise<UnlockedIdentity> {
   // The parsed keys keep views into the decrypted buffer, so it cannot be zeroed here
   // without corrupting them. releaseIdentity() zeroes the secret parameters on lock.
@@ -175,6 +210,13 @@ export function releaseIdentity(identity: UnlockedIdentity | undefined): void {
 export function isSameIdentity(left: UnlockedIdentity, right: UnlockedIdentity): boolean {
   return left.publicKey.armoredKey === right.publicKey.armoredKey && left.retiredKeys.length === right.retiredKeys.length &&
     left.retiredKeys.every((key, index) => key.getFingerprint() === right.retiredKeys[index].getFingerprint());
+}
+
+/** Compares everything in every key, secret parts and subkeys included. A fingerprint covers only the primary key. */
+function holdsSameSecretKeys(left: UnlockedIdentity, right: UnlockedIdentity): boolean {
+  const [leftKeys, rightKeys] = [getDecryptionKeys(left), getDecryptionKeys(right)];
+  return leftKeys.length === rightKeys.length &&
+    leftKeys.every((key, index) => bytesEqual(key.write(), rightKeys[index].write()));
 }
 
 /** True for the identity that had this key, including after it was rotated. */

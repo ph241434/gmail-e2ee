@@ -37,6 +37,7 @@ export function getVaultView(vaultExists: boolean, source?: ActiveKeySource) {
     canCreateInAdvanced: mode === "temporary" && !vaultExists,
     // Rotation re-seals the saved vault, so it is offered only while that vault is the active identity.
     canRotateKey: mode === "unlocked",
+    canChangePassphrase: mode === "unlocked",
     canReplaceVault: vaultExists,
     canDeleteVault: vaultExists
   };

@@ -140,6 +140,27 @@ A tab that is already running older code keeps the old, unclear message until it
 
 **The tests.** 12 unit tests and 16 browser tests are new. Of the unit tests, 4 fail on the code before the fixes; the other 8 guard upgrades that already worked. The browser tests were compared with the old code before the last one was added: 12 of 15 failed there, and the other 3 also guard behaviour that was already right. Of 30 parts of the fixes taken out one at a time, 29 made a test fail. The last one turned out to do nothing, and was removed.
 
+## Changing the vault passphrase
+
+Added on 24 December 2026 at the project owner's request, after an account was locked out. It is in the key manager under **Advanced key options**, only while the vault is unlocked. The project owner approved it on 25 December 2026, after the type check, its 21 unit tests and 25 related browser tests had also passed in an independent run on a separate copy.
+
+| Requirement | How it is met |
+| --- | --- |
+| Current passphrase, new one confirmed | The current passphrase must open the saved vault, even though the identity is already unlocked. The new one is typed twice, follows the usual policy and must differ |
+| Same identity | The same current and retired keys are sealed again with a fresh salt and IV. Contacts and their verification are in another database, which is not touched |
+| Checked before saving | The new vault is opened with the new passphrase, and every key is compared in full. A fingerprint alone would miss a lost encryption subkey |
+| Another window changed the vault | The save names the vault it replaces, in one transaction. Otherwise nothing is written |
+| A lock while it is running | A lock that comes before the save stops it. In the few milliseconds of the save itself it no longer does, but then every window is locked anyway |
+| Old sessions | Every window locks. An unlock that began earlier with the old passphrase is refused when it finishes |
+| A failed write | The old vault and the old passphrase stay in force, and nothing is locked |
+| Secrets on screen | All passphrase fields are emptied after every attempt that was started. After a typing mistake that is refused at once, they stay, so that it can be corrected |
+
+**Limits.** Backups made earlier keep the passphrase they were made with, and restoring one brings that passphrase back. An old copy of the vault still opens with the old passphrase, so if someone may have both, the key should be rotated as well. On the plain web page, which shares nothing between tabs, only the tab that made the change locks. Another tab that is already unlocked stays so until it is locked or closed, but it cannot overwrite the new vault.
+
+A forgotten passphrase still cannot be recovered. Whether to offer an optional way to recover is undecided, and nothing for it is built.
+
+**The tests.** 21 unit tests are in `tests/changePassphrase.test.ts`. Of 10 browser tests, 4 are in `e2e/changePassphrase.e2e.ts` and 6 in `e2e/races.e2e.ts`. 24 parts of the feature were taken out one at a time, and 23 times a test failed. The other one is the first of two lock checks; the second, at the moment of saving, still stopped the change. The plain web page was tried once by script, also with two tabs.
+
 ## Validation
 
 Run on 24 December 2026 on Windows 11. The final counts are for the finished code.
@@ -147,9 +168,9 @@ Run on 24 December 2026 on Windows 11. The final counts are for the finished cod
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
-| Unit and integration tests | `npm test` | 201 passed, none failed or skipped |
+| Unit and integration tests | `npm test` | 223 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 74 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 86 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
@@ -196,7 +217,8 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 
 1. The fixes in [Findings from the live test](#findings-from-the-live-test) and the notice for a blocked compose panel. Reload the extension at `chrome://extensions` in each Chrome profile first, then reload Gmail and any open key manager tab.
 2. Unlocking the second account's vault and reading a message there with the current code.
-3. The warning for a new message signed with a replaced key. This needs a contact whose key can be replaced, so it is optional; the browser tests cover it.
+3. Changing the vault passphrase. It has only been used with disposable identities in the test browser.
+4. The warning for a new message signed with a replaced key. This needs a contact whose key can be replaced, so it is optional; the browser tests cover it.
 
 **CI** passed for the first set of fixes, up to `aa7bdfc`. It failed one browser test at `0eaf101`, the first run with the fixes from the independent review; see [Validation](#validation) for the cause and the fix. For later commits, see the checks on the pull request.
 
