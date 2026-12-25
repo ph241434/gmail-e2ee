@@ -121,11 +121,11 @@ A test in real Gmail on 24 December 2026 found the compose panel blank, with Gma
 
 **Fix.** The editor now comes back, with a notice that text typed there is not encrypted. The same happens if the panel does not start within 10 seconds. The block itself is not worked around, because it also keeps an AI assistant from reading the panel. Details are in the [extension design](EXTENSION-DESIGN.md#writing-a-message).
 
-The tests are in `e2e/blockedPanel.e2e.ts`. Eight parts of the fix were taken out one at a time, and each time a test failed. One of the tests had to be made stricter first: it had missed the part that keeps the focus out of Gmail's editor. The fix has not been tried in real Gmail yet.
+The tests are in `e2e/blockedPanel.e2e.ts`. Eight parts of the fix were taken out one at a time, and each time a test failed. One of the tests had to be made stricter first: it had missed the part that keeps the focus out of Gmail's editor. The notice was later [seen in real Gmail](#check-in-real-gmail).
 
 ## Findings from the live test
 
-The project owner's test in real Gmail on 24 December 2026 passed all five checks (see [below](#check-in-real-gmail)) and noted two problems. Two more were already known. All four are fixed. None of the fixes has been tried in real Gmail yet.
+The project owner's test in real Gmail on 24 December 2026 passed all five checks (see [below](#check-in-real-gmail)) and noted two problems. Two more were already known. All four are fixed. Two of the fixes, for the formatting bar and the blocked reader, were later [seen in real Gmail](#check-in-real-gmail).
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
@@ -139,6 +139,12 @@ A tab that is already running older code keeps the old, unclear message until it
 **Upgrading the contact database** was checked in three ways. Unit tests open databases as versions 1 and 2 saved them, also while another tab is using them. Browser tests do the same in Chromium. And, once by hand, browser profiles made with a real build of each version were reopened with the current code: the contact, its fingerprint and its verification were all still there.
 
 **The tests.** 12 unit tests and 16 browser tests are new. Of the unit tests, 4 fail on the code before the fixes; the other 8 guard upgrades that already worked. The browser tests were compared with the old code before the last one was added: 12 of 15 failed there, and the other 3 also guard behaviour that was already right. Of 30 parts of the fixes taken out one at a time, 29 made a test fail. The last one turned out to do nothing, and was removed.
+
+## A lock that could be lost
+
+Found on 24 December 2026 through a failed browser test on CI, and fixed in `a4b01c9`. After **Lock** was clicked, the page said "Vault locked" at once, but the lock itself first waited for its turn among the extension's pages and then took two steps. If the page was closed or reloaded before that, the lock was lost, and the identity stayed unlocked until the time limit. The toolbar popup closes on any click outside it. Leaving it in the same instant as the click lost the lock in 4 of 4 attempts. The gap normally lasts a few milliseconds, and longer on a slow computer or while another window is busy.
+
+The lock is now sent the moment it is asked for, without waiting for anything. An unlock that is being saved at that moment checks once more afterwards and gives way. Two browser tests and one unit test cover this; both browser tests fail on the code before the fix.
 
 ## Changing the vault passphrase
 
@@ -213,9 +219,29 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 | Lock and unlock | Pass: the open message disappeared on locking, and returned after unlocking without reloading Gmail |
 | Verification | Pass: withdrawing it hid the text, and verifying the same fingerprint again brought it back |
 
+**Late on 24 December 2026,** with the extension built from `a4b01c9`, in one account. The compose windows were left empty, so no draft was saved, and no email was sent. The panel was measured from the Gmail page, and looked at in screenshots, in a 1504 by 688 pixel page.
+
+| Check | Result |
+| --- | --- |
+| CC and BCC opened before the panel | Pass: the panel ended 31 pixels above the Bold button of the formatting bar, nothing covered it, and both buttons were in view |
+| CC and BCC opened after the panel | Pass: the panel shrank from 196 to 155 pixels, with the same result |
+| Gmail's full-screen button, and back | Pass: the panel had its full height both times |
+| Blocked compose panel | Pass: the notice appeared, and Gmail's editor was back. An AI browser tool had removed the panel |
+| Blocked reader panel | Pass: the notice appeared, with the button that shows the encrypted text. In a window without that tool the same message was decrypted |
+
+**Reported by the project owner on 25 December 2026,** from a live Chrome session with the extension built from `a4b01c9`, in one account. The window was 1536 by 816 pixels, with Gmail at 100% zoom. Both drafts were discarded, and no email was sent. Positions were read from screenshots and are approximate.
+
+| Check | Result |
+| --- | --- |
+| Clicking **Lock** in the toolbar popup, then outside it at once | Pass, in one try, with about 138 ms between the clicks: the open message was hidden without reloading Gmail, and the popup said "Locked" when opened again |
+| Unknown address in To, with CC and BCC opened before the panel | Pass: refused, with the whole reason readable and the typed text kept. Both buttons were in view without scrolling. The panel ended at 676 pixels, above the formatting bar at 696 |
+| Unknown address in To, with CC and BCC opened after the panel | Pass, with the same positions |
+
+The first result shows that the lock works in normal use. It does not test the fix for [a lock that could be lost](#a-lock-that-could-be-lost), because the old code normally lost one only when the popup closed within a few milliseconds.
+
 **Not yet seen in real Gmail:**
 
-1. The fixes in [Findings from the live test](#findings-from-the-live-test) and the notice for a blocked compose panel. Reload the extension at `chrome://extensions` in each Chrome profile first, then reload Gmail and any open key manager tab.
+1. The rest of [Findings from the live test](#findings-from-the-live-test): the passphrase warning, and the message in a key manager tab that runs older code. Also a lock with the popup closed within a few milliseconds, which is hard to do by hand; the browser tests cover it.
 2. Unlocking the second account's vault and reading a message there with the current code.
 3. Changing the vault passphrase. It has only been used with disposable identities in the test browser.
 4. The warning for a new message signed with a replaced key. This needs a contact whose key can be replaced, so it is optional; the browser tests cover it.
