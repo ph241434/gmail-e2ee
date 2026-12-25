@@ -5,18 +5,18 @@ import { createIdentity, expect, PASSPHRASE, test } from "./fixtures";
 
 const TOO_SHORT = "The passphrase must have at least 12 characters.";
 
-/** Records, for every rejected field, whether the browser's own message was left to appear. */
+/** Records every rejected field, to tell later whether the browser's own message was left to appear. */
 async function watchBrowserMessages(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const shown: string[] = [];
-    (window as unknown as { browserMessages: string[] }).browserMessages = shown;
-    // Added to the window, so it runs after the page's own handler for the field.
-    window.addEventListener("invalid", (event) => {
-      setTimeout(() => { if (!event.defaultPrevented) shown.push((event.target as HTMLElement).id); });
-    }, true);
+    const rejected: Event[] = [];
+    (window as unknown as { rejected: Event[] }).rejected = rejected;
+    window.addEventListener("invalid", (event) => rejected.push(event), true);
   });
 }
-const browserMessages = (page: Page) => page.evaluate(() => (window as unknown as { browserMessages: string[] }).browserMessages);
+/** The answer is worked out here, not while recording: this listener runs before the page's own handler for the field. */
+const browserMessages = (page: Page) => page.evaluate(() => (window as unknown as { rejected: Event[] }).rejected
+  .filter((event) => !event.defaultPrevented)
+  .map((event) => (event.target as HTMLElement).id));
 
 async function expectOneMessage(page: Page, selector: string, text: string): Promise<void> {
   const input = page.locator(selector);
