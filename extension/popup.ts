@@ -3,6 +3,7 @@ import "./extension.css";
 import { releaseIdentity, unlockIdentityVault, type UnlockedIdentity } from "../src/pgp/identityVault";
 import { formatFingerprint } from "../src/pgp/keys";
 import { IdentityVaultConflictError, isSameVault, loadIdentityVault } from "../src/storage/identityVaultStorage";
+import { clearPassphraseProblem, explainPassphraseProblems } from "../src/ui/passphraseProblem";
 import {
   beginUnlock,
   clearUnlockedIdentity,
@@ -92,6 +93,7 @@ async function render(): Promise<void> {
     identityFingerprint.textContent = formatFingerprint(identity.publicKey.fingerprint);
   }
   unlockForm.hidden = mode !== "locked";
+  if (mode !== "locked") clearPassphraseProblem(passphraseInput);
   lockButton.hidden = mode !== "unlocked";
   keyManagerButton.textContent = mode === "setup" ? "Set up in key manager" : "Open key manager";
   if (mode === "locked" && !busy) passphraseInput.focus();
@@ -105,4 +107,5 @@ function element<T extends HTMLElement>(id: string): T {
   return found as T;
 }
 
+explainPassphraseProblems();
 void render();

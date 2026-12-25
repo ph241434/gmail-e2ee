@@ -55,6 +55,10 @@ output { display: block; min-height: 156px; overflow-wrap: anywhere; white-space
 .key-vault-section { padding: 16px 0; border-bottom: 1px solid #dce3ea; }
 .vault-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
 .passphrase-field { flex: 1 1 240px; max-width: 420px; min-width: 0; }
+.field-problem { margin: 6px 0 0; color: #903a20; font-size: 0.82rem; font-weight: 600; line-height: 1.4; }
+/* Keeps the fields and the button beside it level while the message is shown. */
+.vault-controls:has(> * > .field-problem) > :not(:has(> .field-problem)) { margin-bottom: calc(6px + 0.82rem * 1.4); }
+input[aria-invalid="true"] { border-color: #903a20; }
 details > summary { width: fit-content; max-width: 100%; min-height: 36px; padding: 7px 0; color: #46545f; font-size: 0.84rem; font-weight: 600; cursor: pointer; }
 details[open] > summary { margin-bottom: 10px; }
 .advanced-options { margin-top: 10px; }

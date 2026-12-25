@@ -29,6 +29,7 @@ import {
 import { isPublicKeyVerified } from "./trust/publicKeyTrust";
 import { getVaultView, KeySession, type ActiveKeySource } from "./ui/keySession";
 import { ContactController } from "./ui/contactController";
+import { clearPassphraseProblem, explainPassphraseProblems } from "./ui/passphraseProblem";
 import { getSessionBridge, LockedMeanwhileError, type SessionChange, type UnlockAttempt } from "./ui/sessionBridge";
 
 const TEMPORARY_IDENTITY = { name: "Temporary identity", email: "temporary@example.invalid" };
@@ -747,6 +748,7 @@ function renderControls(): void {
   identityNameInput.disabled = isBusy || !view.needsIdentityDetails || !storageReady;
   identityEmailInput.disabled = identityNameInput.disabled;
   passphraseField.hidden = !view.needsPassphrase;
+  if (!view.needsPassphrase) clearPassphraseProblem(vaultPassphraseInput);
   vaultPassphraseInput.disabled = isBusy || !view.needsPassphrase || !storageReady;
   vaultPassphraseInput.autocomplete = view.mode === "locked" ? "current-password" : "new-password";
   identitySummary.hidden = !session.identity;
@@ -823,7 +825,10 @@ async function runOperation(message: string, action: () => Promise<void>): Promi
 
 /** Clears every passphrase field and any pasted private key. */
 function clearSecretInputs(): void {
-  document.querySelectorAll<HTMLInputElement>('input[type="password"]').forEach((input) => { input.value = ""; });
+  document.querySelectorAll<HTMLInputElement>('input[type="password"]').forEach((input) => {
+    input.value = "";
+    clearPassphraseProblem(input);
+  });
   importKeyTextInput.value = "";
 }
 
@@ -1000,6 +1005,7 @@ async function syncSharedIdentity(): Promise<void> {
 }
 
 followOtherWindows();
+explainPassphraseProblems();
 renderTrust();
 void initializeVault();
 void contactController.initialize().catch((error: unknown) => setStatus(formatError(error)));
