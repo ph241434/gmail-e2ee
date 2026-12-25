@@ -39,7 +39,7 @@ The two frames are cross-origin to Gmail, so the page cannot read their contents
 
 ## Storage
 
-- **Identity vault and contacts**: IndexedDB under the extension origin, unchanged from the web app. Extension pages share it; the Gmail page and content script cannot reach it.
+- **Identity vault, contacts and the record of verified messages**: IndexedDB under the extension origin, unchanged from the web app. Extension pages share it; the Gmail page and content script cannot reach it.
 - **Unlocked identity**: `chrome.storage.session`. Chrome keeps this area in memory only, clears it when the browser closes, and with the `TRUSTED_CONTEXTS` access level (set explicitly by the background worker) hides it from content scripts. Manifest V3 background workers are stopped after a short idle time, so the unlocked key cannot simply live in a worker variable.
 - **Auto-lock**: when an identity is unlocked the background worker sets an alarm; when it fires, the session entry is removed and every open frame and page drops its key and clears any plaintext on screen. Alarms can be late, so the time limit is also applied whenever the key is loaded, and every open extension page checks it every 30 seconds.
 
@@ -50,7 +50,7 @@ Unlocking with the vault passphrase happens only in the popup or the key manager
 1. The content script scans the page for text between `-----BEGIN PGP MESSAGE-----` and `-----END PGP MESSAGE-----`, skipping anything inside an editable compose box.
 2. It hides that text and inserts a `viewer.html` frame in its place, then posts the armored text and the sender address Gmail displays.
 3. The frame accepts messages only from its parent window at `https://mail.google.com`.
-4. The frame decrypts with the identity's current and retired keys and requires a signature from a trusted signer: the user, a verified contact, or a contact key that was verified before it was replaced.
+4. The frame decrypts with the identity's current and retired keys and requires a signature by a key in use now: the user's own, or a verified contact's. It records the hash of each message verified this way. A message signed only with a replaced key is refused with a security warning, unless that record shows this exact message was verified while the key was still current. It is then shown as an earlier message, not as a verified one. Dates are never considered. The rules are in `src/contacts/readMessage.ts`.
 5. It shows the text with `textContent` only, plus who signed it. If the signer's address differs from the address Gmail displayed, it says so.
 6. The frame reports only its height back to the page.
 7. It repeats steps 4 and 5 when the identity is locked or unlocked, and when the key manager saves, verifies, unverifies or deletes a contact. The key manager signals that by writing a random marker, never contact data, to session storage.
@@ -63,7 +63,7 @@ Unsigned messages, messages from unverified keys, tampered messages, and message
 2. Clicking it opens a `compose.html` frame over the compose box and posts the addresses it found in the To and CC fields.
 3. The user checks or edits the recipients and types the message in the frame.
 4. The frame resolves every address to a verified contact key. If any address cannot be resolved, it encrypts nothing and lists the problems.
-5. It signs and encrypts to all recipients and to the user. It then checks that the same identity is still unlocked and every recipient is still verified with the same key, and only then posts the armored text back. A lock, another identity or a contact changed in another window ends the work at once.
+5. It signs and encrypts to all recipients and to the user. It records the hash of the result, so the user's own copy stays readable after a key rotation. It then checks that the same identity is still unlocked and every recipient is still verified with the same key, and only then posts the armored text back. A lock, another identity or a contact changed in another window ends the work at once.
 6. The content script replaces the compose body with the armored text and checks that nothing else is left in it. Only then is the frame, with the typed message, removed. The user sends with Gmail's own Send button.
 7. If the text could not be placed, the frame keeps the message and offers the encrypted text for copying.
 

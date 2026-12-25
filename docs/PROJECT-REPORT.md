@@ -2,7 +2,7 @@
 
 Prepared November 14, 2026, and revised December 20 and 23, 2026 after the extension was checked by hand in the real Gmail website, first with one account and then between two. This report describes the source on `feature/gmail-integration`, the last branch of the stack listed under [Branches and merge order](#branches-and-merge-order). It replaces the October 14 report, which described the earlier custom RSA design.
 
-> **Update, December 23, 2026.** The project's goal has changed to a standalone encryption app; see the [roadmap](../ROADMAP.md). The branch `feature/security-hardening` adds the fixes from two security reviews, with 170 unit tests and 49 browser tests passing; see the [remediation report](SECURITY-REMEDIATION.md). The rest of this report describes the state before those changes.
+> **Update, December 23, 2026.** The project's goal has changed to a standalone encryption app; see the [roadmap](../ROADMAP.md). The branch `feature/security-hardening` adds the fixes from two security reviews, with 189 unit tests and 52 browser tests passing; see the [remediation report](SECURITY-REMEDIATION.md). The rest of this report describes the state before those changes.
 
 ## Project Position
 
@@ -32,7 +32,7 @@ A contact is a name, an email and one OpenPGP public key. The email must be one 
 Two rules decide what happens to a message:
 
 - **Sending:** every recipient must be the user or a contact whose current key is verified. If any recipient is not, nothing is encrypted.
-- **Reading:** a message is shown only if it is signed by the user, a verified contact, or a contact key that was verified before it was replaced.
+- **Reading:** a message is shown only if it is signed by the user, a verified contact, or a contact key that was verified before it was replaced. (Since tightened: see the note at the top. A replaced key now vouches only for messages already verified before the replacement.)
 
 ### Messages
 

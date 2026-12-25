@@ -89,7 +89,7 @@ The trial should answer three questions: does Web Crypto work in Tauri's page on
 | --- | --- | --- |
 | The service carrying the message reads or changes it | Encryption and signatures | Same |
 | Someone substitutes a public key | Fingerprint comparison, key-change warnings | Same |
-| Old or stolen contact keys | Revocations are honoured. Replaced keys are still accepted, with a label | Same; policy decision open |
+| Old or stolen contact keys | Revocations are honoured. New mail signed with a replaced key is refused | Same |
 | The web page around the app is hostile | Separate frames and checked messages | Does not apply |
 | The computer is lost or its files are copied | Vault sealed with the passphrase. **Contacts are readable** | Consider sealing contacts too |
 | Contact records are altered on disk | **Not detected** if the change is consistent | Consider authenticating contacts with the vault key |
@@ -103,7 +103,7 @@ The trial should answer three questions: does Web Crypto work in Tauri's page on
 ## Decisions needed
 
 1. **Licence.** The repository has no licence file, so legally it is not open source yet. MIT and Apache-2.0 are the usual permissive choices; GPL-3.0 requires that modified versions people distribute stay open. OpenPGP.js is LGPL-3.0, whose terms apply when it is bundled with the app.
-2. **Replaced keys.** Keep accepting new mail signed with one, with a label (today), or ask for confirmation first (stricter, recommended).
+2. **Replaced keys.** Decided on 24 December 2026: new mail signed only with one is refused, and mail verified before the replacement stays readable.
 3. **Contacts at rest.** Whether to seal or authenticate contacts, and at which step.
 4. **Passphrase protection.** The vault uses PBKDF2 with SHA-256 at 600,000 rounds, a widely recommended setting. A security check on this computer suggests SHA-384 or stronger. Changing it needs a new vault version that still opens old vaults, so nothing was changed. If a new version is made, Argon2id is worth considering because it resists guessing on graphics cards better than either.
 5. **Workspaces.** npm workspaces make the package boundaries explicit but need `npm install` to be run and the lock file changed. TypeScript path aliases avoid that but enforce less.

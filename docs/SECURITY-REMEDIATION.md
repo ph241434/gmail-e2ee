@@ -4,9 +4,9 @@ Date: 23 December 2026, updated 24 December. Branch: `feature/security-hardening
 
 This report covers two reviews. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. Both were used as lists of leads: each finding was checked against the code before anything was changed.
 
-**First review:** all 6 high, 10 medium and 1 low findings were real and are fixed. So are the review's additional notes, except one policy question that needs a decision (see [Remaining risks](#remaining-risks)). Checking the code against the Phase 5 list, and then trying it in real Gmail, turned up 9 further problems, also fixed.
+**First review:** all 6 high, 10 medium and 1 low findings were real and are fixed. So are the review's additional notes. One of them needed a policy decision, which the project owner has made (see [Policy for replaced keys](#policy-for-replaced-keys)). Checking the code against the Phase 5 list, and then trying it in real Gmail, turned up 9 further problems, also fixed.
 
-**Second review:** it recommended keeping Phase 5 open, because several of those fixes were incomplete. All 6 high and 8 medium findings were real and are fixed; see [Findings from the independent review](#findings-from-the-independent-review). Those latest fixes have not been independently reviewed themselves.
+**Second review:** it recommended keeping Phase 5 open, because several of those fixes were incomplete. All 6 high and 8 medium findings were real and are fixed; see [Findings from the independent review](#findings-from-the-independent-review). Those latest fixes, and the replaced-key policy, have not been independently reviewed themselves.
 
 ## Findings from the first review
 
@@ -53,7 +53,7 @@ Severity is the review's own rating. Tests marked (browser) are in `e2e/security
 | No limit on decompressed message size | Fixed: 32 MiB. Tested with a message that expands beyond it |
 | Slow lock checks could overwrite newer ones in the compose frame | Fixed in the compose frame and the popup. Testing this showed that the key manager had the same problem, see below. Tested on every page (timing) |
 | Several messages in one block of text got one reader | Fixed. Tested (browser) |
-| A replaced, previously verified key can sign new mail | **Open:** needs a policy decision, see below |
+| A replaced, previously verified key can sign new mail | Fixed: refused, see [Policy for replaced keys](#policy-for-replaced-keys) |
 
 ## Findings from the independent review
 
@@ -92,6 +92,25 @@ The review also asked for stronger tests. Done: the draft test now really locks 
 | An email with thousands of encrypted blocks could open unlimited readers | At most 50 readers per page | an email full of encrypted blocks... (browser) |
 | Origin and source-window checks had no test | The checks were already correct; a test now covers them | forged messages from the page... (browser) |
 
+## Policy for replaced keys
+
+Decided by the project owner on 24 December 2026, as the independent review recommended: fail closed.
+
+| Message | Result |
+| --- | --- |
+| Signed with a current, verified key, alone or along with others | Shown, credited to that key |
+| Signed only with a replaced key, and on record as verified before the replacement | Shown as "Earlier message", without the look of a verified one |
+| Signed only with a replaced key, with no such record | Refused, with a security warning that recommends a resend signed with the current, verified key |
+| Any of these once the key is revoked, or if its verification was withdrawn | Refused |
+
+**What makes a record reliable.** It holds the SHA-256 hash of the exact encrypted message, never its text. It is tied to the reader's identity, the contact, the key, and the moment the user verified that key. It can be written only while that key is still the contact's current, verified and unrevoked one, checked in the same database transaction. The lookup checks the contact and revocations again in the same way. Withdrawing a verification, changing the address or deleting the contact ends its records for good, even if the same key is verified again later. If the record cannot be read, the message is refused.
+
+**Dates are never used.** Whoever holds the key chooses the date in a signature, and Gmail's date is only what the page shows.
+
+**Limits, accepted as the cost of failing closed.** Older mail that was not opened in this browser with this version before the key was replaced is refused, including mail read with earlier versions. The user's own earlier keys follow the same rule: what they wrote or opened here before rotating stays readable, and other mail they signed with such a key does not. A replaced key can be used again only by loading it for the contact and verifying it again. In the key manager, loading it as an unsaved key does not get around the refusal.
+
+Unit tests are in `tests/replacedKeys.test.ts` and browser tests in `e2e/replacedKeys.e2e.ts`. Ten safeguards were taken out one at a time, and each time at least one unit test failed.
+
 ## Validation
 
 Run on 24 December 2026 on Windows 11. The final counts are for the finished code.
@@ -99,9 +118,9 @@ Run on 24 December 2026 on Windows 11. The final counts are for the finished cod
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
-| Unit and integration tests | `npm test` | 170 passed, none failed or skipped |
+| Unit and integration tests | `npm test` | 189 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 49 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 52 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
@@ -117,7 +136,7 @@ The timing tests hold one step at a known point, so they do not depend on the co
 
 **The earlier unexplained failure probably has a cause now.** "If Gmail alters the encrypted text..." had once found the message box empty, for no known reason. Whether that was the same thing cannot be proven afterwards. Another test did the same during this work, and it could be recorded. In 14 of 864 attempts, text typed by the test never arrived. It was lost only when typed within a fraction of a second of a new panel appearing, before the panel had its real size. It did not reach the Gmail page either. A person cannot type that early, and the extension's code never cleared the text. Exactly what Chromium does in that moment is not known. The tests now wait until the panel has its size, and then no text was lost in 384 attempts. A layout test that sometimes measured the panel too early was corrected in the same way.
 
-Three existing test files were adjusted because vault writes now say what they replace, and one because the backup limit changed. For the independent review, tests were adjusted where the contact database has a new version, where locking now leaves a mark that holds no key, and where messages to the page now carry a number. No test was removed or weakened.
+Three existing test files were adjusted because vault writes now say what they replace, and one because the backup limit changed. For the independent review, tests were adjusted where the contact database has a new version, where locking now leaves a mark that holds no key, and where messages to the page now carry a number. For the replaced-key policy, one test changed with the rule it checks: a key shared by two contacts, one of whom has replaced it, is now credited to the other alone. No test was removed or weakened.
 
 These checks ran with the uncommitted `vite` and `vitest` updates that were already in the working copy. They are not part of this branch.
 
@@ -142,16 +161,17 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 4. An address that is not a contact is refused, and the typed text stays.
 5. An existing encrypted email opens, disappears on locking, and returns on unlocking without reloading Gmail.
 6. An open email from a contact follows that contact being verified and unverified.
+7. After a contact's key is replaced and verified again, an email already opened from them still opens as "Earlier message", and a new one signed with the old key shows the security warning. This needs a contact whose key can be replaced, so it is optional; the browser tests cover it.
 
 **CI** passed for the first set of fixes, up to `aa7bdfc`. It failed one browser test at `0eaf101`, the first run with the fixes from the independent review; see [Validation](#validation) for the cause and the fix. For later commits, see the checks on the pull request.
 
 ## Remaining risks
 
-1. **Policy decision: new mail signed with a replaced key.** A key that was verified and later replaced is still accepted, labelled "with a previous key". Someone who steals the old key could sign new mail with it. Dates cannot settle this, because the signer chooses them. Importing the owner's revocation now ends it. The independent review recommends refusing such mail and asking the sender to sign again, while keeping a local record of messages already read so that those still open. Not implemented: it changes what users see, so it is the project owner's decision.
+1. **A stolen key that was used before it was replaced.** A message forged at that time was accepted then, is on record, and still opens as an earlier message. Importing the owner's revocation ends that.
 2. **GnuPG import is unreliable.** GnuPG 2.4.8 with libgcrypt 1.12.0, seen on Linux, sometimes rejects private keys exported by this app. The test skips itself there. It passes with the 2.4.7 used for this report.
-3. **Downgrading.** The contact database is now version 2, and older builds cannot open it. Once this build has run, do not go back to an older one.
+3. **Downgrading.** The contact database is now version 3, and older builds cannot open it. Once this build has run, do not go back to an older one.
 4. **Rotation publishes no revocation** for the user's own old key, so contacts learn of it only by hand.
-5. **Contacts and recorded revocations are not in backups,** and are stored without encryption or tamper protection.
+5. **Contacts, recorded revocations and the record of verified messages are not in backups,** and are stored without encryption or tamper protection.
 6. **Keys are bytes in JavaScript memory while unlocked.** Code running on the extension's origin could copy them.
 7. **Recipient detection depends on Gmail's markup,** as seen on 23 December 2026. Google can change it. The recipient list is shown for checking before anything is encrypted.
 8. **History is limited.** Only the latest 20 key changes of each contact are kept.
