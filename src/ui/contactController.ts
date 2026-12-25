@@ -55,7 +55,6 @@ export class ContactController {
 
   async initialize(): Promise<void> {
     await this.reloadList();
-    this.ready = true;
     this.render();
   }
 
@@ -348,7 +347,16 @@ export class ContactController {
   }
 
   private async reloadList(): Promise<void> {
-    const { contacts, damaged } = await this.store.listReadable();
+    let readable: Awaited<ReturnType<ContactStore["listReadable"]>>;
+    try {
+      readable = await this.store.listReadable();
+    } catch (error) {
+      this.showStorageProblem(error instanceof Error ? error.message : "Unable to read saved contacts.");
+      throw error;
+    }
+    this.showStorageProblem();
+    this.ready = true;
+    const { contacts, damaged } = readable;
     this.contacts = contacts;
     this.showDamaged(damaged);
     for (const view of Object.values(this.views)) {
@@ -356,6 +364,19 @@ export class ContactController {
       for (const contact of this.contacts) view.select.add(new Option(`${contact.name} (${contact.email})`, contact.id));
       view.select.value = view.contact?.id ?? "";
     }
+  }
+
+  /** Stays on screen, unlike the status line: an empty list alone would look as if the contacts were gone. */
+  private showStorageProblem(message?: string): void {
+    const id = "contact-storage-problem";
+    document.getElementById(id)?.remove();
+    if (!message) return;
+    const notice = document.createElement("p");
+    notice.id = id;
+    notice.className = "key-warning";
+    notice.setAttribute("role", "alert");
+    notice.textContent = message;
+    document.getElementById("recipient-contact-picker")!.append(notice);
   }
 
   /** Names saved contacts that failed their checks, with a way to delete them. */

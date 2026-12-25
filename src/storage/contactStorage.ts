@@ -24,6 +24,8 @@ const REVOKED_STORE_NAME = "revoked-keys";
 /** Which exact messages were verified while their signer's key was still current. Holds no text. */
 const MESSAGE_STORE_NAME = "verified-messages";
 const DATABASE_VERSION = 3;
+/** How long an upgrade waits for another tab to finish with the database. That normally takes milliseconds. */
+const UPGRADE_WAIT_MS = 3_000;
 
 /**
  * One message that was verified while the key that signed it was current. It is tied to the
@@ -444,7 +446,8 @@ export class ContactStore {
     try {
       return await new Promise<IDBDatabase>((resolve, reject) => {
         const request = this.factory.open(CONTACT_DATABASE_NAME, DATABASE_VERSION);
-        let blocked = false;
+        let waiting: ReturnType<typeof setTimeout> | undefined;
+        let givenUp = false;
         request.onupgradeneeded = ({ oldVersion }) => {
           request.result.createObjectStore(MESSAGE_STORE_NAME, {
             keyPath: ["digest", "reader", "signerFingerprint", "contactId"]
@@ -468,14 +471,30 @@ export class ContactStore {
             }
           };
         };
-        request.onblocked = () => { blocked = true; reject(new ContactError("Contact storage is blocked by another tab.")); };
+        // Another tab is in the middle of something. The upgrade goes ahead by itself once it is done.
+        request.onblocked = () => {
+          waiting = setTimeout(() => {
+            givenUp = true;
+            reject(new ContactError("Another Gmail E2EE tab is keeping the saved contacts from being updated. Close or reload that tab, then try again."));
+          }, UPGRADE_WAIT_MS);
+        };
         request.onsuccess = () => {
-          if (blocked) request.result.close();
+          clearTimeout(waiting);
+          if (givenUp) request.result.close();
           else resolve(request.result);
         };
-        request.onerror = () => reject(request.error);
+        request.onerror = () => {
+          clearTimeout(waiting);
+          reject(request.error);
+        };
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof ContactError) throw error;
+      // A tab left open across an update still runs the old code, which cannot read the newer database.
+      if ((error as DOMException | null)?.name === "VersionError") {
+        throw new ContactError("Your contacts were saved by a newer version of Gmail E2EE than this page is running. " +
+          "They are safe. Reload this page. If that does not help, update Gmail E2EE.");
+      }
       throw new ContactError("Unable to open local contact storage.");
     }
   }
