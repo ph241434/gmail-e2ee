@@ -160,19 +160,37 @@ function createLostNotice(message: string, role: "alert" | "status"): HTMLDivEle
 
 /**
  * How far below the frame's top edge is actually visible: the nearest bottom edge among
- * the window and every ancestor that clips its content. Gmail's compose window has a
- * fixed height and clips the message area, so a panel taller than that space would hide
- * its own buttons.
+ * the window and every ancestor that clips its content, less any bar that covers the end
+ * of that. Gmail's compose window has a fixed height and clips the message area, so a panel
+ * taller than that space would hide its own buttons.
  */
 function visibleSpaceBelow(iframe: HTMLIFrameElement, wrapper: HTMLElement): number {
-  const top = iframe.getBoundingClientRect().top;
+  const { top, left, width } = iframe.getBoundingClientRect();
   let bottom = window.innerHeight;
+  let scroller: HTMLElement | undefined;
   // Start above our own wrapper: it clips too (for its rounded corners), but it is sized
   // by the frame, so counting it would always cut the frame a few pixels short.
   for (let node = wrapper.parentElement; node && node !== document.body; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY !== "visible") bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY !== "visible") bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
+    if (!scroller && isScroller(overflowY)) scroller = node;
+  }
+  // Gmail pins its formatting and Send bar to the bottom of the compose window. With CC and
+  // BCC open, the message area runs on underneath it. Menus and dialogs also lie on top, but
+  // only for a moment, and outside the part of the page that scrolls with the message.
+  if (scroller) {
+    for (const element of document.elementsFromPoint(left + width / 2, bottom - 1)) {
+      for (let node: Element | null = element; node && scroller.contains(node) && !node.contains(wrapper); node = node.parentElement) {
+        if (!["fixed", "sticky"].includes(getComputedStyle(node).position)) continue;
+        bottom = Math.min(bottom, Math.max(top, node.getBoundingClientRect().top));
+      }
+    }
   }
   return bottom - top;
+}
+
+function isScroller(overflowY: string): boolean {
+  return overflowY === "auto" || overflowY === "scroll";
 }
 
 /** The wrapper's own border and margin below the frame, which must fit in the visible space too. */
@@ -291,8 +309,11 @@ function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
     const frame = frames.get(frameId);
     if (frame) applyFrameHeight(frame);
   });
-  for (let node = wrapper.parentElement; node && node !== document.body; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY !== "visible") observer.observe(node);
+  for (let child: HTMLElement = wrapper, node = wrapper.parentElement; node && node !== document.body; child = node, node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY !== "visible") observer.observe(node);
+    // Opening the CC or BCC row pushes the panel down inside the part that scrolls.
+    if (isScroller(overflowY) && child !== wrapper) observer.observe(child);
   }
   // Gmail's editor is hidden behind this panel, so it has to come back if the panel is lost.
   const watch = watchFrame(iframe, COMPOSE_START_TIMEOUT_MS, (reason) => {

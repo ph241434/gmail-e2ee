@@ -26,8 +26,10 @@
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .compose-form .button-row button { flex: 0 1 180px; }
-/* When Gmail gives the panel less room than it needs, the panel scrolls and the buttons stay in view. */
-.compose-form .button-row { position: sticky; bottom: 0; margin-top: 0; padding: 4px 0 2px; background: #fff; }
+/* When Gmail gives the panel less room than it needs, the panel scrolls. The buttons stay in view, and so does the reason a message was refused. */
+.compose-actions { position: sticky; bottom: 0; background: #fff; }
+.compose-actions .frame-problems { max-height: 4.5em; margin: 0; padding-top: 4px; overflow-y: auto; line-height: 1.4; overflow-wrap: anywhere; }
+.compose-form .button-row { margin-top: 0; padding: 4px 0 2px; }
 .compose-form .button-row button { margin-top: 0; }
 /* The compose panel may scroll; reserving the scrollbar space keeps its text from reflowing, and its height from changing, when the scrollbar comes and goes. */
 html:has(> body.compose-frame) { scrollbar-gutter: stable; }
