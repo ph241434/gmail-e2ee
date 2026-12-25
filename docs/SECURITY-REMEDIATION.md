@@ -1,6 +1,6 @@
 # Security Remediation Report (Phase 5)
 
-Date: 23 December 2026, updated 24 December. Branch: `feature/security-hardening`, based on `ef9cdbc`.
+Date: 23 December 2026, updated 24 and 25 December. Branch: `feature/security-hardening`, based on `ef9cdbc`.
 
 This report covers two reviews. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. Both were used as lists of leads: each finding was checked against the code before anything was changed.
 
@@ -125,7 +125,7 @@ The tests are in `e2e/blockedPanel.e2e.ts`. Eight parts of the fix were taken ou
 
 ## Findings from the live test
 
-The project owner's test in real Gmail on 24 December 2026 passed all five checks (see [below](#check-in-real-gmail)) and noted two problems. Two more were already known. All four are fixed. Two of the fixes, for the formatting bar and the blocked reader, were later [seen in real Gmail](#check-in-real-gmail).
+The project owner's test in real Gmail on 24 December 2026 passed all five checks (see [below](#check-in-real-gmail)) and noted two problems. Two more were already known. All four are fixed. Three of the fixes, for the formatting bar, the short passphrase and the blocked reader, were later [seen in live use](#check-in-real-gmail).
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
@@ -240,12 +240,29 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 
 The first result shows that the lock works in normal use. It does not test the fix for [a lock that could be lost](#a-lock-that-could-be-lost), because the old code normally lost one only when the popup closed within a few milliseconds.
 
-**Not yet seen in real Gmail:**
+**Later on 25 December 2026,** with the extension built from `5169d1f`, in both accounts. The project owner did these checks and sent screenshots. No email was sent.
 
-1. The rest of [Findings from the live test](#findings-from-the-live-test): the passphrase warning, and the message in a key manager tab that runs older code. Also a lock with the popup closed within a few milliseconds, which is hard to do by hand; the browser tests cover it.
-2. Unlocking the second account's vault and reading a message there with the current code.
-3. Changing the vault passphrase. It has only been used with disposable identities in the test browser.
-4. The warning for a new message signed with a replaced key. This needs a contact whose key can be replaced, so it is optional; the browser tests cover it.
+| Check | Result |
+| --- | --- |
+| New passphrase too short | Pass: refused, with one message under each of the two short fields |
+| Wrong current passphrase | Pass: refused, and the vault stayed unlocked. But only the status line at the top said why, and it was missed. The message next to the field was added because of this, in `090ce99` |
+| Changing the passphrase, in the second account | Pass: the page said that everything was locked. The new passphrase then opened the vault, with the same fingerprint |
+| Unlocking the second account and reading a message there | Pass: a message from 23 December was decrypted, signed by a verified contact |
+
+The screenshots do not show the old passphrase being refused after the change, or an open message in Gmail being hidden by it. The browser tests cover both. They were also checked once by script, on a copy of the same build in a separate browser without a network connection, with a disposable identity.
+
+**Last, on the same day,** with the extension built from `090ce99` and reloaded in both accounts. The files in use were compared with a fresh build of that commit and are the same, apart from line endings.
+
+| Check | Result |
+| --- | --- |
+| Reloading the extension | Pass: the toolbar popup said "Locked" in both accounts, and both vaults opened again |
+| The message next to the field when the current passphrase is wrong | Pass: it was shown under the field, in a narrow window scrolled so far that the status line was out of view |
+
+**Not yet seen in live use:**
+
+1. From [Findings from the live test](#findings-from-the-live-test), the message in a key manager tab that runs older code. It can appear only after an update that changes the contact database.
+2. A lock with the popup closed within a few milliseconds, which is hard to do by hand. The browser tests cover it.
+3. The warning for a new message signed with a replaced key. This needs a contact whose key can be replaced, so it is optional; the browser tests cover it.
 
 **CI** passed for the first set of fixes, up to `aa7bdfc`. It failed one browser test at `0eaf101`, the first run with the fixes from the independent review; see [Validation](#validation) for the cause and the fix. For later commits, see the checks on the pull request.
 
