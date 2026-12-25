@@ -123,6 +123,23 @@ A test in real Gmail on 24 December 2026 found the compose panel blank, with Gma
 
 The tests are in `e2e/blockedPanel.e2e.ts`. Eight parts of the fix were taken out one at a time, and each time a test failed. One of the tests had to be made stricter first: it had missed the part that keeps the focus out of Gmail's editor. The fix has not been tried in real Gmail yet.
 
+## Findings from the live test
+
+The project owner's test in real Gmail on 24 December 2026 passed all five checks (see [below](#check-in-real-gmail)) and noted two problems. Two more were already known. All four are fixed. None of the fixes has been tried in real Gmail yet.
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| An older key manager tab said "Unable to open local contact storage." A new tab showed the contact | Most likely, the tab was still running the code from before the contact database changed. An IndexedDB database cannot be opened by code that expects an older version. Two earlier builds, with their files replaced while the tab was open, gave the same message. No contact was lost | The page now says that the contacts were saved by a newer version, that they are safe, and to reload. The message stays next to the empty contact list. If another tab holds up an upgrade, the page waits up to 3 seconds for it, then names that as the reason |
+| After an unknown recipient was refused, Cancel had to be scrolled clear of Gmail's formatting bar | Measured in real Gmail: that bar is pinned over the bottom of the compose window. With the CC and BCC rows open, up to 78 pixels of the message area lie underneath it, and the panel counted them as free | The panel ends at the bar, and is measured again when a row is added. The reason for a refusal now stays in view with the buttons. In a panel that small it would otherwise have been hidden behind them |
+| The warning about a short passphrase changed with every character typed | It was the browser's own message | One message per attempt, tied to the field for screen readers, which goes away when typing starts. The minimum of 12 characters is unchanged |
+| A blocked reader panel left a gap with no explanation | Only the compose panel was watched | A notice takes its place. The encrypted text can still be shown. A reader that has not started after 30 seconds is treated the same way |
+
+A tab that is already running older code keeps the old, unclear message until it is reloaded. That cannot be changed afterwards.
+
+**Upgrading the contact database** was checked in three ways. Unit tests open databases as versions 1 and 2 saved them, also while another tab is using them. Browser tests do the same in Chromium. And, once by hand, browser profiles made with a real build of each version were reopened with the current code: the contact, its fingerprint and its verification were all still there.
+
+**The tests.** 12 unit tests and 16 browser tests are new. Of the unit tests, 4 fail on the code before the fixes; the other 8 guard upgrades that already worked. The browser tests were compared with the old code before the last one was added: 12 of 15 failed there, and the other 3 also guard behaviour that was already right. Of 30 parts of the fixes taken out one at a time, 29 made a test fail. The last one turned out to do nothing, and was removed.
+
 ## Validation
 
 Run on 24 December 2026 on Windows 11. The final counts are for the finished code.
@@ -130,9 +147,9 @@ Run on 24 December 2026 on Windows 11. The final counts are for the finished cod
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
-| Unit and integration tests | `npm test` | 189 passed, none failed or skipped |
+| Unit and integration tests | `npm test` | 201 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 58 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 74 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
@@ -165,15 +182,21 @@ Done on 23 December 2026 in Chrome, with an unsent draft that was then discarded
 | Plaintext kept from the page | Pass: the typed text was never in the Gmail page or in any message sent to it |
 | How Gmail marks To, CC and BCC | Read from the page. The old code picked up the BCC address; on the same draft the new rules found To and CC only |
 
-**Waiting for the project owner.** These steps happen inside the extension's panels, or need the vault passphrase:
+**Reported by the project owner on 24 December 2026,** from live Chrome sessions with two accounts. No email was sent. The test used the extension that was already loaded, so exactly which build it covers is not known.
 
-1. Reload the extension at `chrome://extensions` in each Chrome profile, because it was rebuilt after this check, then reload Gmail. The fixes for the independent review have not been tried in real Gmail at all.
-2. The key manager still lists the contacts.
-3. In a tab that no AI assistant controls, with To, an unfinished CC and a BCC filled in, the panel opens and lists To and CC but not BCC.
-4. An address that is not a contact is refused, and the typed text stays.
-5. An existing encrypted email opens, disappears on locking, and returns on unlocking without reloading Gmail.
-6. An open email from a contact follows that contact being verified and unverified.
-7. After a contact's key is replaced and verified again, an email already opened from them still opens as "Earlier message", and a new one signed with the old key shows the security warning. This needs a contact whose key can be replaced, so it is optional; the browser tests cover it.
+| Check | Result |
+| --- | --- |
+| Contacts | Pass: each of the two profiles lists the other person |
+| Recipients read from Gmail | Pass: the panel listed To and an unfinished CC, but not BCC |
+| Unknown address | Pass: refused, and the typed text stayed |
+| Lock and unlock | Pass: the open message disappeared on locking, and returned after unlocking without reloading Gmail |
+| Verification | Pass: withdrawing it hid the text, and verifying the same fingerprint again brought it back |
+
+**Not yet seen in real Gmail:**
+
+1. The fixes in [Findings from the live test](#findings-from-the-live-test) and the notice for a blocked compose panel. Reload the extension at `chrome://extensions` in each Chrome profile first, then reload Gmail and any open key manager tab.
+2. Unlocking the second account's vault and reading a message there with the current code.
+3. The warning for a new message signed with a replaced key. This needs a contact whose key can be replaced, so it is optional; the browser tests cover it.
 
 **CI** passed for the first set of fixes, up to `aa7bdfc`. It failed one browser test at `0eaf101`, the first run with the fixes from the independent review; see [Validation](#validation) for the cause and the fix. For later commits, see the checks on the pull request.
 

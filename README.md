@@ -24,7 +24,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 189 unit tests, plus 58 browser tests that load the built extension into Chromium
+- 201 unit tests, plus 74 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -157,7 +157,7 @@ The Gmail page is treated as untrusted: it autosaves whatever is typed into it, 
 
 It requests only the `storage` and `alarms` permissions, and runs only on `https://mail.google.com`. Its pages allow no inline or remote scripts and can be framed only by Gmail.
 
-**AI browser assistants block the panels.** While an assistant such as ChatGPT or Claude controls the Gmail tab, its extension blanks or removes other extensions' frames, including these. That also keeps the assistant from reading them, so it is not worked around. If it happens to the compose panel, Gmail's own editor comes back with a notice that text typed there is not encrypted. Use Gmail E2EE in a tab that no assistant controls.
+**AI browser assistants block the panels.** While an assistant such as ChatGPT or Claude controls the Gmail tab, its extension blanks or removes other extensions' frames, including these. That also keeps the assistant from reading them, so it is not worked around. If it happens to the compose panel, Gmail's own editor comes back with a notice that text typed there is not encrypted. If it happens to a message, a notice takes its place. Use Gmail E2EE in a tab that no assistant controls.
 
 ### What has and has not been tested
 

@@ -65,9 +65,13 @@ Unsigned messages, messages from unverified keys, tampered messages, and message
 4. The frame resolves every address to a verified contact key. If any address cannot be resolved, it encrypts nothing and lists the problems.
 5. It signs and encrypts to all recipients and to the user. It records the hash of the result, so the user's own copy stays readable after a key rotation. It then checks that the same identity is still unlocked and every recipient is still verified with the same key, and only then posts the armored text back. A lock, another identity or a contact changed in another window ends the work at once.
 6. The content script replaces the compose body with the armored text and checks that nothing else is left in it. Only then is the frame, with the typed message, removed. The user sends with Gmail's own Send button.
+7. If the text could not be placed, the frame keeps the message and offers the encrypted text for copying.
 
 **If something else takes the frame away.** Other extensions can blank or remove a foreign frame, and some AI assistants do so in every tab they control. The content script notices a frame that is removed, given a `srcdoc`, or pointed at another page, and one that has not started within 10 seconds. It then closes the panel, shows Gmail's editor again, and says next to the Encrypt button that text typed there is not encrypted. It does not reopen the frame, and it does not move the cursor into Gmail's editor, so someone still typing does not carry on in plaintext. Text typed in the lost panel cannot be recovered: it never left the frame.
-7. If the text could not be placed, the frame keeps the message and offers the encrypted text for copying.
+
+A reader frame is given up the same way, but gets 30 seconds to start, because one email can open many at once. A notice takes its place, and the button for the encrypted text stays.
+
+**Room for the buttons.** Gmail's compose window has a fixed height, and its formatting and Send bar is pinned over the bottom of it. With the CC and BCC rows open, the message area runs on underneath that bar. The content script ends the frame at the bar, and measures again when a row is added. A frame too tall for the space left scrolls inside itself. Its buttons stay in view, and so does the reason if a message is refused.
 
 A draft survives a lock and a key rotation, and is cleared if a different identity is unlocked. Spell checking and writing suggestions are off, because some browsers send that text to a server.
 
@@ -108,5 +112,5 @@ The stand-in page is not Gmail. Everything in `extension/content/gmailDom.ts` en
 - **BCC.** Only To and CC are read, as far as Gmail's markup identifies them, so check the list. A BCC recipient is not encrypted to unless added by hand, and would then be visible to the others by key ID.
 - **Clipped messages.** Gmail truncates very long messages in the thread view; a truncated armored block is not detected until the full message is opened.
 - **Replies do not quote** the decrypted text, because the compose frame never receives it.
-- **A blocked reader panel is not explained.** If another extension blanks or removes a reader frame, the encrypted text can still be shown with its button, but no notice says what happened.
+- **A page left open across an update** runs the old code until it is reloaded. If the update also changed the contact database, that page cannot open it. It says so and changes nothing.
 - **A compromised browser or a malicious extension with broader permissions** can defeat all of this.
