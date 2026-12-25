@@ -2,7 +2,9 @@ import {
   assertKeyMatchesEmail,
   CONTACT_MAX_KEY_CHANGES,
   ContactError,
+  getPreviouslyVerifiedKeys,
   inspectContactKey,
+  isVerifiedContactKey,
   normalizeContactDetails,
   normalizeEmail,
   normalizeContactKey,
@@ -19,7 +21,26 @@ export const CONTACT_DATABASE_NAME = "gmail-e2ee-openpgp-contacts";
 const STORE_NAME = "contacts";
 /** Fingerprints of keys whose owners revoked them. Kept apart from contacts, whose history is limited and which can be deleted. */
 const REVOKED_STORE_NAME = "revoked-keys";
-const DATABASE_VERSION = 2;
+/** Which exact messages were verified while their signer's key was still current. Holds no text. */
+const MESSAGE_STORE_NAME = "verified-messages";
+const DATABASE_VERSION = 3;
+
+/**
+ * One message that was verified while the key that signed it was current. It is tied to the
+ * decision behind that: a contact's key is verified at one moment, and withdrawing that,
+ * changing the address, or verifying again later each make it a different decision.
+ */
+export interface VerifiedMessage {
+  /** From getMessageDigest: identifies the encrypted bytes, not the text. */
+  digest: string;
+  /** Fingerprint of the user's own key at that time, so a record serves only the identity that made it. */
+  reader: string;
+  signerFingerprint: string;
+  /** Empty for a message the user signed. */
+  contactId: string;
+  /** When the user verified the contact's key. Empty for a message the user signed. */
+  verifiedAt: string;
+}
 
 /** What is saved at one moment, read in one step, for checking that nothing changed since. */
 export interface ContactSnapshot {
@@ -278,6 +299,70 @@ export class ContactStore {
     await this.write(id, revision, () => undefined);
   }
 
+  /**
+   * Records that a message was verified. Refuses, by returning false, unless the signer's key
+   * is still the contact's current, verified key at the moment of writing: a record made after
+   * the key was replaced would be worthless. Does not count as a change to the contacts.
+   */
+  async rememberVerifiedMessage(message: VerifiedMessage): Promise<boolean> {
+    return this.withMessage("readwrite", message, (messages, contact, revoked) => {
+      const { digest, reader, signerFingerprint, contactId, verifiedAt } = message;
+      const current = contactId
+        ? !!contact && isVerifiedContactKey(contact, signerFingerprint) && contact.key.verifiedAt === verifiedAt
+        : reader === signerFingerprint && verifiedAt === "";
+      if (revoked || !current) return undefined;
+      return messages.put({ digest, reader, signerFingerprint, contactId, verifiedAt });
+    }).then((written) => written !== undefined);
+  }
+
+  /**
+   * True if this exact message was recorded, and the decision it was recorded under stood until
+   * the key was replaced. A key since revoked, withdrawn or forgotten vouches for nothing.
+   */
+  async isVerifiedMessage(message: VerifiedMessage): Promise<boolean> {
+    const { digest, reader, signerFingerprint, contactId, verifiedAt } = message;
+    const record = await this.withMessage("readonly", message, (messages, contact, revoked) => {
+      const stands = contactId
+        ? !!contact && getPreviouslyVerifiedKeys(contact).some((change) =>
+          change.previousFingerprint === signerFingerprint && change.previousVerifiedAt === verifiedAt)
+        : verifiedAt === "";
+      return revoked || !stands ? undefined : messages.get([digest, reader, signerFingerprint, contactId]);
+    }) as Partial<VerifiedMessage> | undefined;
+    return record?.digest === digest && record.reader === reader && record.signerFingerprint === signerFingerprint &&
+      record.contactId === contactId && record.verifiedAt === verifiedAt;
+  }
+
+  /** Runs `use` with the message's contact and revocation state as saved in the same transaction. */
+  private async withMessage(
+    mode: IDBTransactionMode,
+    { signerFingerprint, contactId }: VerifiedMessage,
+    use: (messages: IDBObjectStore, contact: Contact | undefined, revoked: boolean) => IDBRequest | undefined
+  ): Promise<unknown> {
+    const database = await this.open();
+    try {
+      return await new Promise((resolve, reject) => {
+        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME, MESSAGE_STORE_NAME], mode);
+        const contact = transaction.objectStore(STORE_NAME).get(contactId);
+        const revoked = transaction.objectStore(REVOKED_STORE_NAME).count(signerFingerprint);
+        let request: IDBRequest | undefined;
+        // Requests in one transaction finish in order, so the contact has been read by now.
+        revoked.onsuccess = () => {
+          try {
+            const saved = contact.result === undefined ? undefined : parseContact(contact.result);
+            request = use(transaction.objectStore(MESSAGE_STORE_NAME), saved, revoked.result > 0);
+          } catch {
+            transaction.abort();
+          }
+        };
+        transaction.oncomplete = () => resolve(request?.result);
+        transaction.onerror = () => reject(new ContactError("Unable to use the record of verified messages."));
+        transaction.onabort = () => reject(new ContactError("Unable to use the record of verified messages."));
+      });
+    } finally {
+      database.close();
+    }
+  }
+
   private async current(id: string, revision: number): Promise<Contact> {
     const current = await this.get(id);
     if (current.revision !== revision) throw new ContactConflictError();
@@ -315,7 +400,7 @@ export class ContactStore {
     const database = await this.open();
     try {
       await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME], "readwrite");
+        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME, MESSAGE_STORE_NAME], "readwrite");
         const store = transaction.objectStore(STORE_NAME);
         let failure: Error | undefined;
         if (revoked) transaction.objectStore(REVOKED_STORE_NAME).put({ recordedAt: new Date().toISOString() }, revoked);
@@ -328,7 +413,13 @@ export class ContactStore {
             }
             const updated = next();
             if (updated) store.put(parseContact(updated));
-            else store.delete(id!);
+            else {
+              store.delete(id!);
+              // The records of their messages are part of what deleting a contact removes.
+              const messages = transaction.objectStore(MESSAGE_STORE_NAME);
+              const theirs = messages.index("contactId").getAllKeys(id!);
+              theirs.onsuccess = () => theirs.result.forEach((key) => messages.delete(key));
+            }
           } catch (error) {
             failure = error instanceof Error ? error : new ContactError("Unable to update contact.");
             transaction.abort();
@@ -355,6 +446,10 @@ export class ContactStore {
         const request = this.factory.open(CONTACT_DATABASE_NAME, DATABASE_VERSION);
         let blocked = false;
         request.onupgradeneeded = ({ oldVersion }) => {
+          request.result.createObjectStore(MESSAGE_STORE_NAME, {
+            keyPath: ["digest", "reader", "signerFingerprint", "contactId"]
+          }).createIndex("contactId", "contactId");
+          if (oldVersion >= 2) return;
           const revokedKeys = request.result.createObjectStore(REVOKED_STORE_NAME);
           if (oldVersion < 1) {
             const store = request.result.createObjectStore(STORE_NAME, { keyPath: "id" });

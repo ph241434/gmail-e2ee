@@ -6,7 +6,6 @@ import {
   IDENTITY_VAULT_MAX_RETIRED_KEYS,
   IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH,
   unlockIdentityVault,
-  getDecryptionKeys,
   rotateIdentityVault,
   hasOwnKey,
   isSameIdentity,
@@ -15,10 +14,11 @@ import {
   type UnlockedIdentity
 } from "./pgp/identityVault";
 import { assertRecipientsUnchanged, describeRecipientProblem, parseAddressList, resolveRecipients } from "./contacts/recipients";
-import { describeSigner, ownSigners } from "./contacts/signers";
+import { readMessage, rememberSentMessage } from "./contacts/readMessage";
+import { isSameSigner } from "./contacts/signers";
 import { createIdentityBackup, exportPrivateKey, importPrivateKey, restoreIdentityBackup } from "./pgp/identityBackup";
 import { formatFingerprint } from "./pgp/keys";
-import { decryptMessage, encryptMessage, getKeyIds, getMessageRecipientKeyIds } from "./pgp/message";
+import { encryptMessage, getKeyIds, getMessageRecipientKeyIds } from "./pgp/message";
 import {
   deleteIdentityVault,
   IdentityVaultConflictError,
@@ -439,6 +439,7 @@ encryptButton.addEventListener("click", async () => {
       }
       const recipients = [selected, ...resolved.ready];
       const encrypted = await encryptMessage(plaintextInput.value, recipients.map(({ key }) => key), identity.privateKey);
+      if (session.source === "vault") await rememberSentMessage(contactController.lookup, encrypted, identity);
       // Another window may have withdrawn a verification while this was encrypting.
       await assertRecipientsUnchanged(contactController.lookup, recipients);
       return { armored: encrypted, extras: resolved.ready };
@@ -462,7 +463,7 @@ rotateKeyForm.addEventListener("submit", async (event) => {
   const dropOldestRetiredKey = (session.identity?.retiredKeys.length ?? 0) >= IDENTITY_VAULT_MAX_RETIRED_KEYS;
   if (!await confirmAction("Rotate key?", dropOldestRetiredKey
     ? `This vault already keeps ${IDENTITY_VAULT_MAX_RETIRED_KEYS} earlier keys. Rotating again permanently removes the oldest, and mail encrypted to it can no longer be read. Download a backup first if you may need it.`
-    : "A new key replaces your current one. Your old key is kept so earlier mail stays readable, but contacts must get and verify your new public key.",
+    : "A new key replaces your current one. Your old key is kept so mail sent to you stays readable, but contacts must get and verify your new public key. Mail you signed yourself opens afterwards only if you wrote or opened it in this browser before.",
     "Rotate key")) return;
   if (session.source !== "vault") {
     setStatus("Your vault was locked meanwhile, so the key was not rotated.");
@@ -487,29 +488,26 @@ decryptButton.addEventListener("click", async () => {
     decryptedMessageOutput.textContent = "Nothing decrypted yet";
     const contactsBefore = contactChanges;
     try {
-      const { result, signer } = await whileUnlocked(async (identity) => {
+      const message = await whileUnlocked(async (identity) => {
         await contactController.checkBeforeUse("sender");
         if (!session.canDecrypt || !session.senderPublicKey) {
           throw new Error("Verify the current sender key before decryption.");
         }
-        const unsavedKey = session.senderPublicKey;
-        // Your own retired keys, and a contact's keys verified before they were replaced,
-        // still vouch for older mail.
-        const savedSigners = async () => contactController.isOwnKey("sender")
-          ? ownSigners(identity)
-          : contactController.savedSigners("sender");
-        const signerKeys = (await savedSigners())?.map((candidate) => candidate.key) ?? [unsavedKey];
-        const decrypted = await decryptMessage(encryptedPackageInput.value, getDecryptionKeys(identity), signerKeys);
+        const read = await readMessage({
+          armored: encryptedPackageInput.value, identity, signers: await contactController.expectedSigners(identity),
+          history: contactController.lookup, remember: session.source === "vault"
+        });
         // The sender's key may have been revoked or unverified while this was decrypting.
         await contactController.checkBeforeUse("sender");
-        const signersNow = await savedSigners();
-        const found = signersNow?.find((candidate) => candidate.fingerprint === decrypted.signerFingerprint);
-        if (signersNow && !found) throw new Error("The sender's key or verification changed, so the message is not shown.");
-        return { result: decrypted, signer: found };
+        const signersNow = await contactController.expectedSigners(identity);
+        if (!read.signers.every((signer) => signersNow.some((candidate) => isSameSigner(candidate, signer)))) {
+          throw new Error("The sender's key or verification changed, so the message is not shown.");
+        }
+        return read;
       });
       assertContactsUnchanged(contactsBefore);
-      decryptedMessageOutput.textContent = result.text || "(empty message)";
-      setStatus(`${signer ? describeSigner(signer) : "Signature verified."} Key ${formatFingerprint(result.signerFingerprint)}.`);
+      decryptedMessageOutput.textContent = message.text || "(empty message)";
+      setStatus(`${message.current ? "" : "Earlier message. "}${message.description} Key ${formatFingerprint(message.signerFingerprint)}.`);
     } catch (error) {
       decryptedMessageOutput.textContent = "Decryption failed";
       throw error;

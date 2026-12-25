@@ -1,7 +1,9 @@
 import type * as openpgp from "openpgp";
 import { inspectContactKey, isVerifiedContactKey, normalizeContactKey, type Contact } from "../contacts/contact";
 import type { ContactLookup, ContactSnapshots, ReadyRecipient } from "../contacts/recipients";
-import { contactSigners, type TrustedSigner } from "../contacts/signers";
+import { findReplacedKeyOwners, type MessageHistory } from "../contacts/readMessage";
+import { contactSigners, listTrustedSigners, ownSigners, type TrustedSigner } from "../contacts/signers";
+import type { UnlockedIdentity } from "../pgp/identityVault";
 import { describeUnusableKey, formatFingerprint, type KeyValidity } from "../pgp/keys";
 import { ContactStore, type DamagedContact } from "../storage/contactStorage";
 import { markPublicKeyUnverified, markPublicKeyVerified } from "../trust/publicKeyTrust";
@@ -76,8 +78,8 @@ export class ContactController {
     return this.session.isOwnKey(this.fingerprint(slot));
   }
 
-  /** Saved contacts, for resolving extra recipients by email. */
-  get lookup(): ContactLookup & ContactSnapshots {
+  /** Saved contacts, for resolving extra recipients by email and for the record of verified messages. */
+  get lookup(): ContactLookup & ContactSnapshots & MessageHistory {
     return this.store;
   }
 
@@ -113,13 +115,19 @@ export class ContactController {
   }
 
   /**
-   * The saved contact bound to a card, including keys verified before they were replaced.
-   * Undefined when the card holds an unsaved key or the user's own key.
+   * Whose signature the "Expected signer" card asks for: the user, a saved contact, or an
+   * unsaved key verified for this session. Includes their replaced keys, marked as such.
+   * Loading a replaced key as an unsaved one does not make it a current key again.
    */
-  async savedSigners(slot: BindingSlot): Promise<TrustedSigner[] | undefined> {
-    const contact = this.views[slot].contact;
-    if (!contact || this.isOwnKey(slot)) return undefined;
-    return contactSigners(await this.store.get(contact.id));
+  async expectedSigners(identity: UnlockedIdentity): Promise<TrustedSigner[]> {
+    const { contact } = this.views.sender;
+    if (this.isOwnKey("sender")) return ownSigners(identity);
+    if (contact) return contactSigners(await this.store.get(contact.id));
+    const { senderPublicKey: key, senderFingerprint: fingerprint } = this.session;
+    if (!key || !fingerprint) return [];
+    const known = (await listTrustedSigners(this.store, identity)).filter((signer) => signer.fingerprint === fingerprint);
+    if (known.length || (await findReplacedKeyOwners(this.store, (replaced) => replaced === fingerprint)).length) return known;
+    return [{ key, fingerprint, name: "", email: "", kind: "session" }];
   }
 
   statusLabel(slot: BindingSlot, verified: boolean): string {

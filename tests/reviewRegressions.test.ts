@@ -5,6 +5,7 @@ import * as openpgp from "openpgp";
 import { describe, expect, test } from "vitest";
 import type { Contact } from "../src/contacts/contact";
 import { assertRecipientsUnchanged, resolveRecipients } from "../src/contacts/recipients";
+import { readMessage } from "../src/contacts/readMessage";
 import { contactSigners, describeSigner, listTrustedSigners } from "../src/contacts/signers";
 import { importPrivateKey } from "../src/pgp/identityBackup";
 import { createTemporaryIdentity } from "../src/pgp/identityVault";
@@ -84,9 +85,14 @@ describe("3: a revocation follows the key, not the contact", () => {
     const [shared, next, me] = await Promise.all([sharedKey(), generateIdentityKey(ALICE), createTemporaryIdentity(BOB)]);
     await update(store, await verifiedContact(store, ALICE, shared), armorOf(next));
     await verifiedContact(store, BOB, shared);
-    const signer = (await listTrustedSigners(store, me)).find((candidate) => candidate.fingerprint === shared.getFingerprint().toUpperCase())!;
-    expect(describeSigner(signer)).toContain(ALICE.email);
-    expect(describeSigner(signer)).toContain(BOB.email);
+    const armored = await encryptMessage("from one of them", [me.publicKey.key], shared);
+    const read = () => listTrustedSigners(store, me).then((signers) =>
+      readMessage({ armored, identity: me, signers, history: store, remember: true }));
+    // Alice has replaced this key, so only Bob is credited, but the reader is told it was hers too.
+    const message = await read();
+    expect(message.signers.map((signer) => signer.email)).toEqual([BOB.email]);
+    expect(message.description).toContain(`Signed by Bob <${BOB.email}>`);
+    expect(message.description).toContain(`Alice <${ALICE.email}> used this same key before replacing it`);
   });
 });
 

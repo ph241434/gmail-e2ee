@@ -9,9 +9,13 @@ import {
   type ContactKeyChange
 } from "./contact";
 
-export type SignerKind = "own" | "own-previous" | "contact" | "contact-previous";
+/** "session" is a key that belongs to no saved contact and was verified for this session only. */
+export type SignerKind = "own" | "own-previous" | "contact" | "contact-previous" | "session";
 
-/** A key whose signature the user has reason to accept, and whom it speaks for. */
+/**
+ * A key the user has or had reason to accept, and whom it speaks for. The "previous" kinds
+ * have been replaced: they vouch only for messages recorded before that, see readMessage.ts.
+ */
 export interface TrustedSigner {
   key: openpgp.PublicKey;
   fingerprint: string;
@@ -19,11 +23,23 @@ export interface TrustedSigner {
   /** Empty when it was not recorded whom an earlier key was verified for. */
   email: string;
   kind: SignerKind;
-  /** Other people the user verified this same key for. Its signature then does not show which of them signed. */
-  alsoVerifiedFor?: { name: string; email: string }[];
+  /** The saved contact this comes from, and when the user verified the key for them. Absent for the user's own keys. */
+  contactId?: string;
+  verifiedAt?: string;
 }
 
-/** The user's own current key and retired keys, for reading mail they sent. */
+/** True for a key in use now. A replaced key is never trusted for a message not seen before. */
+export function isCurrentSigner({ kind }: TrustedSigner): boolean {
+  return kind !== "own-previous" && kind !== "contact-previous";
+}
+
+/** True when both are the same key, vouched for by the same decision. */
+export function isSameSigner(left: TrustedSigner, right: TrustedSigner): boolean {
+  return left.kind === right.kind && left.fingerprint === right.fingerprint && left.email === right.email &&
+    left.contactId === right.contactId && left.verifiedAt === right.verifiedAt;
+}
+
+/** The user's own current key and retired keys, for reading mail they sent. Retired ones count as replaced. */
 export function ownSigners(identity: UnlockedIdentity): TrustedSigner[] {
   const { name, email } = identity.publicKey.primaryUser;
   return [
@@ -36,8 +52,8 @@ export function ownSigners(identity: UnlockedIdentity): TrustedSigner[] {
 
 /**
  * A contact's verified current key, plus earlier keys that were verified before being
- * replaced. An unverified or changed current key is left out, but keys verified earlier
- * still vouch for the older mail they signed.
+ * replaced. An unverified or changed current key is left out, and so is an earlier key that
+ * was never verified, was revoked, or whose verification was withdrawn.
  */
 export async function contactSigners(contact: Contact): Promise<TrustedSigner[]> {
   const signers: TrustedSigner[] = [];
@@ -46,7 +62,10 @@ export async function contactSigners(contact: Contact): Promise<TrustedSigner[]>
     // An expired key still vouches for mail it signed while it was valid; a revoked one does not.
     const current = await inspectContactKey(contact.key.publicKeyArmored);
     if (current.validity !== "revoked") {
-      signers.push({ key: current.key, fingerprint: current.fingerprint, name, email, kind: "contact" });
+      signers.push({
+        key: current.key, fingerprint: current.fingerprint, name, email, kind: "contact",
+        contactId: contact.id, verifiedAt: contact.key.verifiedAt!
+      });
     }
   }
   for (const change of getPreviouslyVerifiedKeys(contact)) {
@@ -56,7 +75,8 @@ export async function contactSigners(contact: Contact): Promise<TrustedSigner[]>
     try {
       const previous = await parseRetiredPublicKey(change.previousPublicKeyArmored);
       signers.push({
-        key: previous.key, fingerprint: previous.fingerprint, kind: "contact-previous", ...await previousOwner(change)
+        key: previous.key, fingerprint: previous.fingerprint, kind: "contact-previous", ...await previousOwner(change),
+        contactId: contact.id, verifiedAt: change.previousVerifiedAt!
       });
     } catch {
       // One unreadable old key vouches for nothing, but must not stop mail from anyone else.
@@ -78,40 +98,26 @@ async function previousOwner(change: ContactKeyChange): Promise<{ name: string; 
     : { name: "", email: "" };
 }
 
-/** Every signer the user currently has reason to accept: themselves and all saved contacts. */
+/** Every key the user has reason to accept something from: their own and all saved contacts'. One key can be listed for several people. */
 export async function listTrustedSigners(
   contacts: { listReadable(): Promise<{ contacts: Contact[] }> },
   identity: UnlockedIdentity
 ): Promise<TrustedSigner[]> {
-  const signers = ownSigners(identity);
-  for (const contact of (await contacts.listReadable()).contacts) {
-    for (const signer of await contactSigners(contact)) {
-      const existing = signers.find((candidate) => candidate.fingerprint === signer.fingerprint);
-      if (!existing) signers.push(signer);
-      else if (!existing.kind.startsWith("own") && !signerEmails(existing).includes(signer.email)) {
-        existing.alsoVerifiedFor = [...existing.alsoVerifiedFor ?? [], { name: signer.name, email: signer.email }];
-      }
-    }
-  }
-  return signers;
+  const saved = await Promise.all((await contacts.listReadable()).contacts.map(contactSigners));
+  return [...ownSigners(identity), ...saved.flat()];
 }
 
-/** Every address the user verified this key for. */
-export function signerEmails(signer: TrustedSigner): string[] {
-  return [signer.email, ...(signer.alsoVerifiedFor ?? []).map((person) => person.email)];
+/** Whom a signer is, for a sentence. */
+export function describePerson({ name, email }: Pick<TrustedSigner, "name" | "email">): string {
+  return email ? `${name} <${email}>` : "a contact whose address was not recorded";
 }
 
 export function describeSigner(signer: TrustedSigner): string {
-  if (signer.alsoVerifiedFor?.length) {
-    const people = [signer, ...signer.alsoVerifiedFor].map(({ name, email }) => email ? `${name} <${email}>` : "an address that was not recorded");
-    return `Signed with a key you verified for ${people.join(" and for ")}. It does not show which of them signed.`;
-  }
   switch (signer.kind) {
     case "own": return "Signed by you.";
-    case "own-previous": return "Signed by you with a key you have since replaced.";
-    case "contact": return `Signed by ${signer.name} <${signer.email}> (verified contact).`;
-    case "contact-previous":
-      if (!signer.email) return "Signed with a previous key that you verified before it was replaced. Whose address you verified it for was not recorded.";
-      return `Signed by ${signer.name} <${signer.email}> with a previous key that you verified before it was replaced.`;
+    case "own-previous": return "Signed by you with a previous key that you have since replaced.";
+    case "contact": return `Signed by ${describePerson(signer)} (verified contact).`;
+    case "contact-previous": return `Signed by ${describePerson(signer)} with a previous key that has since been replaced.`;
+    case "session": return "Signature verified.";
   }
 }

@@ -6,6 +6,7 @@ import {
   parseAddressList,
   resolveRecipients
 } from "../src/contacts/recipients";
+import { rememberSentMessage } from "../src/contacts/readMessage";
 import { hasOwnKey, releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
 import { encryptMessage } from "../src/pgp/message";
 import { ContactStore } from "../src/storage/contactStorage";
@@ -197,6 +198,7 @@ form.addEventListener("submit", async (event) => {
     const armored = await encryptMessage(
       text, resolution.ready.map((recipient) => recipient.key), identity.privateKey
     );
+    await rememberSentMessage(contacts, armored, identity);
     // Encrypting takes a moment. Release the result only if everything it relied on still holds.
     const stillUnlocked = await readUnlockedFingerprint() === identity.publicKey.fingerprint;
     // Read last, from what is saved: the notice that a contact changed can arrive late or not at all.
