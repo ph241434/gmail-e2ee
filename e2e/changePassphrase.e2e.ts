@@ -126,13 +126,25 @@ test("nothing changes unless the current passphrase is right and the new one is 
   await manager.locator("#changed-passphrase").pressSequentially("!");
   await expect(manager.locator(".field-problem")).toHaveCount(0);
 
+  // The page is scrolled so far that the status line at the top cannot be seen.
+  await manager.setViewportSize({ width: 1280, height: 400 });
+  await manager.locator("#change-passphrase-form").evaluate((form) => form.scrollIntoView({ block: "start" }));
   await submitChange(manager, "not the right passphrase", NEW);
-  await expect(manager.locator("#operation-status")).toContainText("Unable to unlock the identity vault.");
-  await expect(manager.locator("#operation-status")).toContainText(NOT_CHANGED);
+  const wrong = "This is not the current passphrase. Nothing was changed.";
+  await expect(manager.locator("#current-passphrase")).toHaveAccessibleDescription(wrong);
+  await expect(manager.getByText(wrong)).toBeInViewport({ ratio: 1 });
+  await expect(manager.locator("#operation-status")).not.toBeInViewport();
+  await expect(manager.locator("#operation-status")).toHaveText(`The current passphrase was not right. ${NOT_CHANGED}`);
+  await expect(manager.locator("#current-passphrase")).toHaveAttribute("aria-invalid", "true");
+  await expect(manager.locator(".field-problem")).toHaveCount(1);
+  expect(await layout()).toEqual([level, level, level, level]);
   await expect(manager.locator("#current-passphrase")).toBeFocused();
   expect(await typedSecrets(manager)).toBe("");
   await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");
   expect(await savedVault(manager)).toBe(before);
+  // It goes away as soon as the user tries again.
+  await manager.locator("#current-passphrase").pressSequentially("b");
+  await expect(manager.locator(".field-problem")).toHaveCount(0);
 });
 
 test("a save that fails leaves the old passphrase in force and nothing locked", async ({ context, extensionId }) => {
@@ -148,6 +160,8 @@ test("a save that fails leaves the old passphrase in force and nothing locked", 
   await submitChange(manager, PASSPHRASE, NEW);
   await expect(manager.locator("#operation-status")).toContainText("Unable to save the identity vault.");
   await expect(manager.locator("#operation-status")).toContainText(NOT_CHANGED);
+  // The passphrase was right, so its field is not blamed.
+  await expect(manager.locator(".field-problem")).toHaveCount(0);
   await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");
   expect(await savedVault(manager)).toBe(before);
   expect(await typedSecrets(manager)).toBe("");

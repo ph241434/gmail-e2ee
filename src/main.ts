@@ -6,6 +6,7 @@ import {
   IDENTITY_VAULT_MAX_PASSPHRASE_LENGTH,
   IDENTITY_VAULT_MAX_RETIRED_KEYS,
   IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH,
+  IdentityVaultUnlockError,
   unlockIdentityVault,
   rotateIdentityVault,
   hasOwnKey,
@@ -519,6 +520,7 @@ changePassphraseForm.addEventListener("submit", async (event) => {
     return;
   }
   const replaces = savedVault;
+  let wrongPassphrase = false;
   await runOperation("Changing passphrase...", async () => {
     let saved = false;
     try {
@@ -536,7 +538,12 @@ changePassphraseForm.addEventListener("submit", async (event) => {
         saved = true;
       });
     } catch (error) {
-      if (!saved) throw new Error(`${formatError(error)} This window did not change your passphrase.`);
+      if (!saved) {
+        // The vault is the one shown as unlocked, so only the passphrase can be at fault.
+        wrongPassphrase = error instanceof IdentityVaultUnlockError;
+        const reason = wrongPassphrase ? "The current passphrase was not right." : formatError(error);
+        throw new Error(`${reason} This window did not change your passphrase.`);
+      }
       clearActiveKeys(false);
       setStatus("Vault passphrase changed, but other windows could not be locked. Close them, or lock them with the toolbar button.");
       return;
@@ -548,6 +555,8 @@ changePassphraseForm.addEventListener("submit", async (event) => {
   });
   // Locked now if it worked. Otherwise the emptied form is still there to try again.
   if (changePassphraseForm.hidden) focusVaultControl();
+  // Next to the field, because the status line at the top of the page may be out of view.
+  else if (wrongPassphrase) showPassphraseProblem(currentPassphraseInput, "This is not the current passphrase. Nothing was changed.");
   else currentPassphraseInput.focus();
 });
 

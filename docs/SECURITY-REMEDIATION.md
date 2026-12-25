@@ -159,6 +159,7 @@ Added on 24 December 2026 at the project owner's request, after an account was l
 | A lock while it is running | A lock that comes before the save stops it. In the few milliseconds of the save itself it no longer does, but then every window is locked anyway |
 | Old sessions | Every window locks. An unlock that began earlier with the old passphrase is refused when it finishes |
 | A failed write | The old vault and the old passphrase stay in force, and nothing is locked |
+| A wrong current passphrase | Nothing changes and nothing is locked. The page says so next to the field, and in the status line at the top. The message by the field was added on 25 December 2026, after the status line alone had been missed in live use |
 | Secrets on screen | All passphrase fields are emptied after every attempt that was started. After a typing mistake that is refused at once, they stay, so that it can be corrected |
 
 **Limits.** Backups made earlier keep the passphrase they were made with, and restoring one brings that passphrase back. An old copy of the vault still opens with the old passphrase, so if someone may have both, the key should be rotated as well. On the plain web page, which shares nothing between tabs, only the tab that made the change locks. Another tab that is already unlocked stays so until it is locked or closed, but it cannot overwrite the new vault.
