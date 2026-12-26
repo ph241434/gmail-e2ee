@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, test } from "vitest";
-import { LOCK_MARK_KEY, SESSION_KEY } from "../extension/constants";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { AUTO_LOCK_MINUTES, LOCK_MARK_KEY, SESSION_KEY } from "../extension/constants";
 import {
   announceContactsChanged,
   beginUnlock,
@@ -34,6 +34,8 @@ describe("extension session storage", () => {
   beforeEach(() => {
     area = memoryArea();
   });
+
+  afterEach(() => { vi.useRealTimers(); });
 
   test("is locked when nothing has been saved", async () => {
     await expect(loadUnlockedIdentity(area)).resolves.toBeUndefined();
@@ -121,6 +123,43 @@ describe("extension session storage", () => {
     };
     await expect(publishUnlockedIdentity(identity, attempt, async () => undefined, lateLock)).rejects.toBeInstanceOf(LockedMeanwhileError);
     expect(await loadUnlockedIdentity(area)).toBeUndefined();
+  });
+
+  test("an identity saved after a lock stays locked, even if the page saving it goes away", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    const goesAway = (): SessionArea => ({
+      ...area,
+      set: async (items) => {
+        await clearUnlockedIdentity(area);
+        await area.set(items);
+        saved();
+        await new Promise(() => undefined);
+      }
+    });
+    let saved: () => void = () => undefined;
+    for (const read of [loadUnlockedIdentity, readUnlockedFingerprint]) {
+      const attempt = await beginUnlock(area);
+      const written = new Promise<void>((done) => { saved = done; });
+      void publishUnlockedIdentity(identity, attempt, async () => undefined, goesAway());
+      await written;
+      expect(SESSION_KEY in area.data).toBe(true);
+      await expect(read(area)).resolves.toBeUndefined();
+      expect(SESSION_KEY in area.data).toBe(false);
+    }
+    await publishUnlockedIdentity(identity, await beginUnlock(area), async () => undefined, area);
+    expect(await loadUnlockedIdentity(area)).toBeDefined();
+  });
+
+  test("an open page keeps to the time limit when the computer's clock changes", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    await saveUnlockedIdentity(identity, area);
+    await expect(readUnlockedFingerprint(area)).resolves.toBeDefined();
+    vi.advanceTimersByTime((AUTO_LOCK_MINUTES - 1) * 60_000);
+    vi.setSystemTime(Date.now() - (AUTO_LOCK_MINUTES - 2) * 60_000);
+    await expect(readUnlockedFingerprint(area)).resolves.toBeDefined();
+    vi.advanceTimersByTime(60_000);
+    await expect(readUnlockedFingerprint(area)).resolves.toBeUndefined();
   });
 
   test("a change to the session is told apart as a lock, another identity, or the same one again", async () => {

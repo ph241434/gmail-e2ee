@@ -26,7 +26,7 @@ const unlockButton = element<HTMLButtonElement>("unlock");
 const lockButton = element<HTMLButtonElement>("lock");
 const keyManagerButton = element<HTMLButtonElement>("open-key-manager");
 
-type Mode = "unlocked" | "locked" | "setup";
+type Mode = "unlocked" | "locked" | "setup" | "unavailable";
 
 let busy = false;
 let renderCount = 0;
@@ -68,8 +68,13 @@ unlockForm.addEventListener("submit", async (event) => {
 });
 
 lockButton.addEventListener("click", async () => {
-  await clearUnlockedIdentity();
-  say("Locked.", "locked");
+  try {
+    await clearUnlockedIdentity();
+    say("Locked.", "locked");
+  } catch {
+    // Belongs to the unlocked state: if the lock took effect after all, the next render drops it.
+    say("Locking failed. Try again, or close the browser to lock.", "unlocked");
+  }
   await render();
 });
 
@@ -80,20 +85,22 @@ onUnlockedIdentityChanged(() => void render());
 async function render(): Promise<void> {
   const current = ++renderCount;
   let identity: UnlockedIdentity | undefined;
-  let vaultExists = false;
+  let failure: string | undefined;
+  let vaultExists: boolean | undefined;
   try {
     identity = await loadUnlockedIdentity();
     vaultExists = (await loadIdentityVault()) !== undefined;
   } catch (error) {
-    say(error instanceof Error ? error.message : "Storage is unavailable.");
+    failure = error instanceof Error ? error.message : "Storage is unavailable.";
   }
   // A lock or unlock that happened meanwhile has its own, newer call.
   if (current !== renderCount) {
     releaseIdentity(identity);
     return;
   }
-  const mode: Mode = identity ? "unlocked" : vaultExists ? "locked" : "setup";
-  lockStatus.textContent = { unlocked: "Unlocked", locked: "Locked", setup: "No saved identity" }[mode];
+  const mode: Mode = identity ? "unlocked" : vaultExists === undefined ? "unavailable" : vaultExists ? "locked" : "setup";
+  if (failure !== undefined) say(failure, mode);
+  lockStatus.textContent = { unlocked: "Unlocked", locked: "Locked", setup: "No saved identity", unavailable: "Storage unavailable" }[mode];
   lockStatus.dataset.mode = mode;
   // This page can stay open as a window of its own. Once another window locks or unlocks,
   // the last message here is out of date and would contradict the state shown above.

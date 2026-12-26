@@ -23,6 +23,8 @@ interface StoredIdentity {
   fingerprint: string;
   keys: string[];
   unlockedAt: number;
+  /** The lock mark this was unlocked under. Any lock since then leaves another mark, and this counts as locked. */
+  lockMark?: string;
 }
 
 function sessionArea(): SessionArea {
@@ -43,6 +45,17 @@ async function readLockMark(area: SessionArea): Promise<UnlockAttempt> {
   return typeof mark === "string" ? mark : undefined;
 }
 
+/** The stored identity, or `usable: false` with whatever is there if it was locked, has expired or cannot be read. */
+async function readStored(area: SessionArea): Promise<{ usable: true; stored: StoredIdentity } | { usable: false; stored: unknown }> {
+  const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
+  // Read second, so a lock that lands between the two is noticed.
+  const mark = await readLockMark(area);
+  return isStoredIdentity(stored) && stored.lockMark === mark && !hasExpired(stored) ? { usable: true, stored } : { usable: false, stored };
+}
+
+/** Whether this page may be showing something that needs the identity to be unlocked. */
+let sawUnlocked = false;
+
 /** Notes the point an unlock starts from. */
 export function beginUnlock(area: SessionArea = sessionArea()): Promise<UnlockAttempt> {
   return oneAtATime(() => readLockMark(area));
@@ -61,34 +74,37 @@ export function publishUnlockedIdentity(
   return oneAtATime(async () => {
     await assertCurrent();
     if (await readLockMark(area) !== attempt) throw new LockedMeanwhileError();
-    await saveUnlockedIdentity(identity, area);
+    await saveUnlockedIdentity(identity, area, attempt);
     // A lock does not wait for its turn, so one can land between that check and the save.
     if (await readLockMark(area) !== attempt) {
       await area.remove(SESSION_KEY);
       throw new LockedMeanwhileError();
     }
+    sawUnlocked = true;
   });
 }
 
 /** Only writes. Pages use publishUnlockedIdentity, which also checks that this is still wanted. */
-export async function saveUnlockedIdentity(identity: UnlockedIdentity, area: SessionArea = sessionArea()): Promise<void> {
+export async function saveUnlockedIdentity(
+  identity: UnlockedIdentity, area: SessionArea = sessionArea(), attempt?: UnlockAttempt
+): Promise<void> {
   const stored: StoredIdentity = {
     version: 1,
     fingerprint: identity.publicKey.fingerprint,
     keys: getDecryptionKeys(identity).map((key) => bytesToBase64(new Uint8Array(key.write()))),
-    unlockedAt: Date.now()
+    unlockedAt: Date.now(),
+    ...(attempt === undefined ? {} : { lockMark: attempt })
   };
   await area.set({ [SESSION_KEY]: stored });
 }
 
 /** Returns the shared unlocked identity, or undefined when locked. Unreadable data counts as locked and is removed. */
 export async function loadUnlockedIdentity(area: SessionArea = sessionArea()): Promise<UnlockedIdentity | undefined> {
-  const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
+  const { usable, stored } = await readStored(area);
   if (stored === undefined) return undefined;
   let keys: openpgp.PrivateKey[] = [];
   try {
-    if (!isStoredIdentity(stored)) throw new Error("Unexpected session data.");
-    if (hasExpired(stored)) throw new Error("The unlock has timed out.");
+    if (!usable) throw new Error("Locked, timed out, or unexpected session data.");
     keys = await Promise.all(stored.keys.map((key) => openpgp.readPrivateKey({
       binaryKey: new Uint8Array(base64ToArrayBuffer(key)), config: OPENPGP_CONFIG
     })));
@@ -96,6 +112,7 @@ export async function loadUnlockedIdentity(area: SessionArea = sessionArea()): P
     if (keys.some((key) => !key.isDecrypted())) throw new Error("Session keys are not usable.");
     const publicKey = await inspectPublicKey(privateKey.toPublic());
     if (publicKey.fingerprint !== stored.fingerprint) throw new Error("Session keys do not match.");
+    sawUnlocked = true;
     return { privateKey, publicKey, retiredKeys };
   } catch {
     if (keys.length) releaseIdentity({ privateKey: keys[0], retiredKeys: keys.slice(1) } as UnlockedIdentity);
@@ -126,15 +143,14 @@ export function commitAndLock(
   return oneAtATime(async () => {
     // The time limit locks without leaving a mark, so look for both. An expired identity may still be
     // there; it is removed elsewhere, because removing it needs the turn that is held here.
-    const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
-    const unlocked = isStoredIdentity(stored) && !hasExpired(stored);
-    if (!unlocked || await readLockMark(area) !== attempt) throw new LockedMeanwhileError();
+    const { usable } = await readStored(area);
+    if (!usable || await readLockMark(area) !== attempt) throw new LockedMeanwhileError();
     await commit();
     await clearUnlockedIdentity(area);
   });
 }
 
-/** Removes an expired or unreadable identity, but never one that has replaced it meanwhile. */
+/** Removes an outdated, expired or unreadable identity, but never one that has replaced it meanwhile. */
 function removeUnusable(unusable: unknown, area: SessionArea): Promise<void> {
   return oneAtATime(async () => {
     const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
@@ -148,14 +164,22 @@ function removeUnusable(unusable: unknown, area: SessionArea): Promise<void> {
  */
 function hasExpired(stored: StoredIdentity): boolean {
   const age = Date.now() - stored.unlockedAt;
-  return age >= AUTO_LOCK_MINUTES * 60_000 || age < -60_000;
+  if (firstSeen?.fingerprint !== stored.fingerprint || firstSeen.unlockedAt !== stored.unlockedAt) {
+    firstSeen = { fingerprint: stored.fingerprint, unlockedAt: stored.unlockedAt, age, at: performance.now() };
+  }
+  // The computer's clock can be set back, so an open page also counts the time that has passed since it first looked.
+  const counted = firstSeen.age + performance.now() - firstSeen.at;
+  return Math.max(age, counted) >= AUTO_LOCK_MINUTES * 60_000 || age < -60_000;
 }
+
+/** The unlock this page looked at last, and how old it was at that moment. */
+let firstSeen: { fingerprint: string; unlockedAt: number; age: number; at: number } | undefined;
 
 /** Whose identity is unlocked, without loading any key. Locks every page if the time limit has passed. */
 export async function readUnlockedFingerprint(area: SessionArea = sessionArea()): Promise<string | undefined> {
-  const stored = (await area.get(SESSION_KEY))[SESSION_KEY];
+  const { usable, stored } = await readStored(area);
+  if (usable) return stored.fingerprint;
   if (stored === undefined) return undefined;
-  if (isStoredIdentity(stored) && !hasExpired(stored)) return stored.fingerprint;
   await removeUnusable(stored, area);
   return undefined;
 }
@@ -178,14 +202,26 @@ export function describeSessionChange(change: { oldValue?: unknown; newValue?: u
 
 /**
  * Calls `listener` whenever any extension page unlocks or locks. An open page also checks
- * the time limit itself, so a decrypted message does not stay on screen past it.
+ * regularly for itself, so a decrypted message does not stay on screen past the time limit,
+ * or past a lock it was not told about.
  */
 export function onUnlockedIdentityChanged(listener: (change: SessionChange) => void): void {
-  const check = () => void expireUnlockedIdentity().catch(() => undefined);
-  setInterval(check, EXPIRY_CHECK_MS);
-  document.addEventListener("visibilitychange", check);
+  const check = async () => {
+    try {
+      if (await readUnlockedFingerprint() !== undefined || !sawUnlocked) return;
+    } catch {
+      return;
+    }
+    sawUnlocked = false;
+    listener({ locked: true });
+  };
+  setInterval(() => void check(), EXPIRY_CHECK_MS);
+  document.addEventListener("visibilitychange", () => void check());
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === "session" && SESSION_KEY in changes) listener(describeSessionChange(changes[SESSION_KEY]));
+    if (areaName !== "session" || !(SESSION_KEY in changes)) return;
+    const change = describeSessionChange(changes[SESSION_KEY]);
+    sawUnlocked = !change.locked;
+    listener(change);
   });
 }
 
@@ -223,5 +259,6 @@ function isStoredIdentity(value: unknown): value is StoredIdentity {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<StoredIdentity>;
   return candidate.version === 1 && typeof candidate.fingerprint === "string" && Array.isArray(candidate.keys) && candidate.keys.length > 0 &&
-    candidate.keys.every((key) => typeof key === "string") && typeof candidate.unlockedAt === "number";
+    candidate.keys.every((key) => typeof key === "string") && typeof candidate.unlockedAt === "number" &&
+    (candidate.lockMark === undefined || typeof candidate.lockMark === "string");
 }

@@ -81,8 +81,8 @@ async function render(): Promise<void> {
     show({
       status: message.current ? `Decrypted. ${message.description}` : `Earlier message. ${message.description}`,
       // Only a key in use now earns the look of a verified message.
-      mode: message.current ? "ok" : "info",
-      text: message.text || "(empty message)", warning: mismatch
+      mode: message.current && !message.caution ? "ok" : "info",
+      text: message.text || "(empty message)", warning: [message.caution, mismatch].filter(Boolean).join(" ") || undefined
     });
   } catch (error) {
     if (current !== renderCount) return;

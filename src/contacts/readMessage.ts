@@ -25,7 +25,14 @@ export interface ReadMessage {
   /** Everyone this signature is accepted from. More than one if they share the key. */
   signers: TrustedSigner[];
   description: string;
+  /** Set when nothing shows that the message is from before the signer's key expired. Never show that as fully verified. */
+  caution?: string;
 }
+
+const KEY_EXPIRED = "This key has expired, and this browser has no record of the message from before then. " +
+  "The date on a message proves nothing. If it matters, ask the sender to confirm it, and for their updated key.";
+const OWN_KEY_EXPIRED = "Your key has expired, and this browser has no record of the message from before then. " +
+  "The date on a message proves nothing.";
 
 interface ReadOptions {
   armored: string;
@@ -44,10 +51,10 @@ export async function readMessage({ armored, identity, signers, history, remembe
   const recordFor = (signer: TrustedSigner, reader: string): VerifiedMessage => ({
     digest, reader, signerFingerprint: signer.fingerprint, contactId: signer.contactId ?? "", verifiedAt: signer.verifiedAt ?? ""
   });
-  /** Those of the key's previous owners for whom this exact message is on record. */
-  const recorded = async (fingerprint: string): Promise<TrustedSigner[]> => {
+  /** Those of a key's owners, by default its previous ones, for whom this exact message is on record. */
+  const recorded = async (fingerprint: string, among = replaced): Promise<TrustedSigner[]> => {
     const found: TrustedSigner[] = [];
-    for (const signer of replaced.filter((candidate) => candidate.fingerprint === fingerprint)) {
+    for (const signer of among.filter((candidate) => candidate.fingerprint === fingerprint)) {
       for (const reader of readers) {
         // A record that cannot be read is no record.
         if (await history.isVerifiedMessage(recordFor(signer, reader)).catch(() => false)) {
@@ -74,7 +81,9 @@ export async function readMessage({ armored, identity, signers, history, remembe
   const now = current.filter(isSigner);
   const own = now.find((signer) => signer.kind === "own");
   if (own) now.splice(0, now.length, own);
-  if (remember) {
+  // The date in a signature is chosen by whoever holds the key, so only a record shows that a message is old.
+  const doubtful = now.length > 0 && now.every(({ expired }) => expired) && !(await recorded(signerFingerprint, now)).length;
+  if (remember && !doubtful) {
     for (const signer of now.filter(({ kind }) => kind !== "session")) {
       // Without the record this message is refused once the key is replaced, which is safe.
       await history.rememberVerifiedMessage(recordFor(signer, readers[0])).catch(() => false);
@@ -83,7 +92,10 @@ export async function readMessage({ armored, identity, signers, history, remembe
   const before = own ? [] : await recorded(signerFingerprint);
   const accepted = [...now, ...before];
   const others = own || !now.length ? [] : replaced.filter((signer) => isSigner(signer) && !before.includes(signer));
-  return { text, signerFingerprint, current: now.length > 0, signers: accepted, description: describe(accepted, others) };
+  return {
+    text, signerFingerprint, current: now.length > 0, signers: accepted, description: describe(accepted, others),
+    ...(doubtful ? { caution: own ? OWN_KEY_EXPIRED : KEY_EXPIRED } : {})
+  };
 }
 
 /**
