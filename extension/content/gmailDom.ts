@@ -10,7 +10,8 @@ export const MARKER_ATTRIBUTE = "data-gmail-e2ee";
 
 const BLOCK_ELEMENTS = new Set(["DIV", "P", "PRE", "LI", "TR", "BLOCKQUOTE", "TABLE", "SECTION"]);
 const MAX_ANCESTOR_STEPS = 6;
-const EMAIL_PATTERN = /[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+\.[^\s<>,;:"'()[\]]+/g;
+/** An apostrophe can be part of a name, as in o'brien@, but at the start it is a quotation mark. */
+const EMAIL_PATTERN = /[^\s<>,;:"'()[\]][^\s<>,;:"()[\]]*@[^\s<>,;:"'()[\]]+\.[^\s<>,;:"'()[\]]+/g;
 
 export interface ArmoredBlock {
   /** The smallest element containing the whole armored message. */
@@ -124,6 +125,20 @@ export function findSenderEmail(element: Element): string | undefined {
   return undefined;
 }
 
+/** The addresses in a text, or undefined if one of them cannot be read in full. */
+function readAddresses(text: string): string[] | undefined {
+  const emails: string[] = [];
+  let complete = true;
+  const rest = text.replace(EMAIL_PATTERN, (email, offset: number) => {
+    const before = text[offset - 1] ?? "";
+    const quoted = text[offset + email.length] === "'";
+    if (/[)\]]/.test(before) || (before === "'" && !quoted)) complete = false;
+    emails.push(email.toLowerCase());
+    return "";
+  });
+  return complete && !rest.includes("@") ? emails : undefined;
+}
+
 /** Gmail's message editors: the pop-up compose window and inline replies. */
 export function findComposeBoxes(root: ParentNode): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('div[contenteditable="true"][role="textbox"]')].filter((box) =>
@@ -157,15 +172,20 @@ const RECIPIENT_AREA = `[name="to"], [name="cc"], ${SUMMARY_AREA}`;
  * which carry the address in an attribute, and anything typed but not yet turned into one.
  * Addresses anywhere else, such as suggestions, are ignored, even if that leaves the list
  * empty for the user to fill in. BCC addresses are left out, because every recipient's key
- * ID is visible to the others. The result only pre-fills the compose frame, where the user
+ * ID is visible to the others. If any address cannot be read in full, the list is left empty
+ * rather than wrong or incomplete. The result only pre-fills the compose frame, where the user
  * checks it.
  */
 export function readRecipients(box: Element): string[] {
   const container = findComposeContainer(box);
   if (!container) return [];
   const found: string[] = [];
-  const addressesIn = (...values: (string | null | undefined)[]) =>
-    values.flatMap((value) => (value ?? "").match(EMAIL_PATTERN) ?? []).map((email) => email.toLowerCase());
+  let complete = true;
+  const addressesIn = (...values: (string | null | undefined)[]) => values.flatMap((value) => {
+    const emails = readAddresses(value ?? "");
+    if (!emails) complete = false;
+    return emails ?? [];
+  });
   const add = (emails: string[]) => {
     for (const email of emails) if (!found.includes(email)) found.push(email);
   };
@@ -186,7 +206,7 @@ export function readRecipients(box: Element): string[] {
     const summary = isIn(chip, SUMMARY_AREA);
     add(chipAddresses(chip).filter((email) => !summary || !bcc.has(email)));
   }
-  return found;
+  return complete ? found : [];
 }
 
 /** True when the box holds this message and nothing else a reader would see. */

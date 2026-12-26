@@ -120,7 +120,7 @@ Contacts live in the separate `gmail-e2ee-openpgp-contacts` database. Each conta
 - Re-importing the same primary key keeps its trust and merges in what is new, so added user IDs or subkeys are not lost.
 - Importing a copy that its owner has revoked marks the contact **Key revoked**. The key is no longer encrypted to and no longer vouches for any message, and an older copy cannot undo that. This holds wherever the same key turns up, even after the contact is deleted.
 - If the owner withdraws only one address from a key, trust ends for that address alone.
-- A contact whose key has expired stays in the list and can be given a new key or deleted. Until it is replaced, the old key still vouches for mail it signed while it was valid.
+- A contact whose key has expired stays in the list and can be given a new key or deleted. Until it is replaced, the old key still vouches for mail it signed while it was valid. A message that this browser has no record of from before the key expired is shown with a caution, because its date proves nothing.
 - A damaged record is set apart and used for nothing. The key manager offers to delete it.
 - A different fingerprint marks the contact **Key changed**, clears verification, and records the old and new fingerprints. Returning to an older key also needs fresh verification.
 - **A replaced key is not trusted for new mail.** A message signed only with one is refused with a security warning that asks you to have it sent again with the current, verified key. The date on a message is never considered, because whoever holds the key chooses it.

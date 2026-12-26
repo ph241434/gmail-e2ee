@@ -7,6 +7,7 @@ import { formatFingerprint } from "../src/pgp/keys";
 import { MessageDecryptionError } from "../src/pgp/message";
 import { ContactStore } from "../src/storage/contactStorage";
 import { element, frameId, onPageMessage, openUnlockWindow, postToPage, reportHeight } from "./frame";
+import { heightForLength } from "./panelHeight";
 import { loadUnlockedIdentity, onContactsChanged, onUnlockedIdentityChanged } from "./session";
 
 // Reader frame: decrypts one message and shows it. The Gmail page supplies the armored
@@ -21,6 +22,9 @@ const contacts = new ContactStore();
 let armored: string | undefined;
 let claimedSender: string | undefined;
 let renderCount = 0;
+/** The panel's height while it shows a result. The other states are the same for every message and set their own. */
+let resultHeight: number | undefined;
+const updateHeight = reportHeight(() => resultHeight);
 
 function show(state: { status: string; mode: "info" | "ok" | "error"; text?: string; warning?: string; locked?: boolean }): void {
   status.textContent = state.status;
@@ -31,6 +35,9 @@ function show(state: { status: string; mode: "info" | "ok" | "error"; text?: str
   // textContent only: message content is never interpreted as markup.
   text.textContent = state.text ?? "";
   unlockButton.hidden = !state.locked;
+  // The same for a short text and for any reason not to show one.
+  resultHeight = state.text !== undefined || state.mode === "error" ? heightForLength(state.text?.length ?? 0) : undefined;
+  updateHeight();
 }
 
 function explain(error: unknown): string {
@@ -74,8 +81,8 @@ async function render(): Promise<void> {
     show({
       status: message.current ? `Decrypted. ${message.description}` : `Earlier message. ${message.description}`,
       // Only a key in use now earns the look of a verified message.
-      mode: message.current ? "ok" : "info",
-      text: message.text || "(empty message)", warning: mismatch
+      mode: message.current && !message.caution ? "ok" : "info",
+      text: message.text || "(empty message)", warning: [message.caution, mismatch].filter(Boolean).join(" ") || undefined
     });
   } catch (error) {
     if (current !== renderCount) return;
@@ -97,5 +104,4 @@ onPageMessage((message) => {
   void render();
 });
 
-reportHeight();
 postToPage({ type: "gmail-e2ee:ready", frameId });

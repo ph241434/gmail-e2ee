@@ -24,15 +24,20 @@ export function onPageMessage(handler: (message: PageToFrameMessage) => void): v
   });
 }
 
-/** Keeps the page informed of this frame's height, the only thing it learns about the content. */
-export function reportHeight(): void {
+/**
+ * Keeps the page informed of the height this frame wants. `chosen` can set that height itself;
+ * while it returns nothing, the content's own height is reported. Returns a function that
+ * reports again after `chosen` has a new answer.
+ */
+export function reportHeight(chosen: () => number | undefined = () => undefined): () => void {
   // The body's own height, not the document's scroll height: the latter never drops below
   // the frame's current height, so the frame could grow but never shrink.
   const report = () => postToPage({
-    type: "gmail-e2ee:resize", frameId, height: Math.ceil(document.body.getBoundingClientRect().height)
+    type: "gmail-e2ee:resize", frameId, height: chosen() ?? Math.ceil(document.body.getBoundingClientRect().height)
   });
   new ResizeObserver(report).observe(document.body);
   report();
+  return report;
 }
 
 /** Opens the extension's own unlock window. The passphrase is never typed inside the Gmail page. */

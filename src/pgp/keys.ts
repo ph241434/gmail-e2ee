@@ -81,7 +81,35 @@ export async function readAnyPublicKey(armoredKey: string): Promise<ParsedPublic
   if (key.isPrivate()) {
     throw new OpenPgpKeyError("This is a private key. Paste only the public key.");
   }
-  return inspectPublicKey(key);
+  return inspectPublicKey(await withOwnSubkeys(key));
+}
+
+/**
+ * Leaves out every subkey, and every signature on a subkey, that the key's owner did not make.
+ * Expired and revoked subkeys stay: they are still the owner's, and older mail may need them.
+ */
+async function withOwnSubkeys(key: openpgp.Key): Promise<openpgp.Key> {
+  const primary = key.keyPacket;
+  const { subkeyBinding, subkeyRevocation } = openpgp.enums.signature;
+  const madeByOwner = async (signature: openpgp.SignaturePacket, type: openpgp.enums.signature, bind: unknown) => {
+    try {
+      // Without a date, only who made the signature counts, not whether it has expired.
+      await signature.verify(primary, type, { key: primary, bind }, null as unknown as undefined, false, fullConfig());
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const keep = async (signatures: openpgp.SignaturePacket[], type: openpgp.enums.signature, bind: unknown) => {
+    const own = await Promise.all(signatures.map((signature) => madeByOwner(signature, type, bind)));
+    return signatures.filter((_, index) => own[index]);
+  };
+  for (const subkey of key.subkeys) {
+    subkey.bindingSignatures = await keep(subkey.bindingSignatures, subkeyBinding, subkey.keyPacket);
+    subkey.revocationSignatures = await keep(subkey.revocationSignatures, subkeyRevocation, subkey.keyPacket);
+  }
+  key.subkeys = key.subkeys.filter((subkey) => subkey.bindingSignatures.length > 0);
+  return key;
 }
 
 /** Describes a key and requires that it can be used for new mail. */
@@ -139,7 +167,8 @@ export interface Revocation {
  * the key's own valid signature counts. Returns undefined for everything else.
  */
 export async function readRevocation(armored: string, savedKeys: string[] = []): Promise<Revocation | undefined> {
-  const saved = await Promise.all(savedKeys.map((armoredKey) => openpgp.readKey({ armoredKey, config: OPENPGP_CONFIG })));
+  const saved = await Promise.all(savedKeys.map(async (armoredKey) =>
+    withOwnSubkeys(await openpgp.readKey({ armoredKey, config: OPENPGP_CONFIG }))));
   let key: openpgp.Key | undefined;
   try {
     key = await openpgp.readKey({ armoredKey: armored.trim(), config: OPENPGP_CONFIG });
@@ -148,6 +177,7 @@ export async function readRevocation(armored: string, savedKeys: string[] = []):
   }
   if (key) {
     if (key.isPrivate() || !await key.isRevoked(undefined, undefined, new Date(), fullConfig())) return undefined;
+    key = await withOwnSubkeys(key);
     const fingerprint = normalizeFingerprint(key.getFingerprint());
     const match = saved.find((candidate) => normalizeFingerprint(candidate.getFingerprint()) === fingerprint);
     return { fingerprint, updatedKey: match && (await match.update(key, new Date(), fullConfig())).armor(fullConfig()) };

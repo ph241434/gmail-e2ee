@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { AUTO_LOCK_MINUTES } from "../extension/constants";
 import { expireUnlockedIdentity, loadUnlockedIdentity, saveUnlockedIdentity, type SessionArea } from "../extension/session";
 import type { Contact } from "../src/contacts/contact";
+import { readMessage } from "../src/contacts/readMessage";
 import { assertRecipientsUnchanged, parseAddressList, resolveRecipients } from "../src/contacts/recipients";
 import { contactSigners, describeSigner, listTrustedSigners } from "../src/contacts/signers";
 import { createIdentityBackup, importPrivateKey, MAX_BACKUP_LENGTH, restoreIdentityBackup } from "../src/pgp/identityBackup";
@@ -93,6 +94,25 @@ describe("expired keys", () => {
     expect(contact.key.status).toBe("changed");
     await store.delete(contact.id, contact.revision);
     expect(await store.list()).toHaveLength(1);
+  });
+});
+
+describe("mail signed with an expired key", () => {
+  test("is shown with a caution, unless this browser read it before the key expired", async () => {
+    const store = newStore();
+    const [alice, me] = await Promise.all([expiringKey(ALICE), createTemporaryIdentity(BOB)]);
+    await verifiedContact(store, ALICE, alice);
+    const [seen, unseen] = await Promise.all(["seen", "unseen"].map((text) => encryptMessage(text, [me.publicKey.key], alice)));
+    const read = async (armored: string) => readMessage({
+      armored, identity: me, signers: await listTrustedSigners(store, me), history: store, remember: true
+    });
+    expect(await read(seen)).not.toHaveProperty("caution");
+    afterExpiry();
+    expect(await read(seen)).not.toHaveProperty("caution");
+    // Reading it again does not make it any older.
+    for (let times = 0; times < 2; times += 1) {
+      expect(await read(unseen)).toMatchObject({ text: "unseen", caution: expect.stringContaining("has expired") });
+    }
   });
 });
 
