@@ -1,6 +1,9 @@
 import type { Page, Worker } from "@playwright/test";
-import { createIdentity, expect, PASSPHRASE, test } from "./fixtures";
+import {
+  composeEncrypted, composeFrame, createIdentity, expect, openMail, PASSPHRASE, test, viewerFrame, writeMessage
+} from "./fixtures";
 
+const AUTO_LOCK_MINUTES = 60;
 const AUTO_LOCK_ALARM = "gmail-e2ee-auto-lock";
 
 /** Whether the unlocked identity is still stored, whatever a page shows at the moment. */
@@ -47,11 +50,59 @@ test("the popup and key manager lock and unlock together", async ({ context, ext
 });
 
 test("the auto-lock alarm locks every page", async ({ context, extensionId, background }) => {
-  const manager = await createIdentity(context, extensionId, "Pavel Test", "pavel@example.test");
+  const me = "pavel@example.test";
+  const manager = await createIdentity(context, extensionId, "Pavel Test", me);
+  // One mail page with a decrypted message open and another one being written.
+  const mail = await openMail(context, me, [me]);
+  await composeEncrypted(mail, "Already sent");
+  await mail.locator("#send").click();
+  const viewer = viewerFrame(mail);
+  await expect(viewer.locator("#viewer-text")).toHaveText("Already sent");
+  await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
+  const compose = composeFrame(mail);
+  await writeMessage(compose, "Still a draft");
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(popup.locator("#lock-status")).toHaveText("Unlocked");
+
   // Fire the timer now rather than waiting an hour.
   await background.evaluate((name) => chrome.alarms.create(name, { when: Date.now() }), AUTO_LOCK_ALARM);
   await expect(manager.locator("#vault-status")).toHaveText("Vault locked");
+  await expect(popup.locator("#lock-status")).toHaveText("Locked");
+  await expect(popup.locator("#identity-summary")).toBeHidden();
+  await expect(viewer.locator("#viewer-status")).toHaveText("Encrypted message. Unlock Gmail E2EE to read it.");
+  await expect(viewer.locator("#viewer-text")).toHaveText("");
+  await expect(compose.locator("#compose-status")).toHaveText("Unlock Gmail E2EE to write an encrypted message.");
+  await expect(compose.locator("#compose-text")).toBeHidden();
 });
+
+// The alarm can be late, so an open page also applies the time limit itself. Only the popup's
+// clock is moved here, and it stands still otherwise, so nothing else can be what locks.
+for (const { when, trigger } of [
+  { when: "at its next regular check", trigger: (popup: Page) => popup.clock.runFor(30_000) },
+  {
+    when: "as soon as it is shown again",
+    trigger: (popup: Page) => popup.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); })
+  }
+]) {
+  test(`an open page locks every page ${when} once the time limit has passed`, async ({ context, extensionId, background }) => {
+    const manager = await createIdentity(context, extensionId, "Pavel Test", "pavel@example.test");
+    const popup = await context.newPage();
+    const now = Date.now();
+    await popup.clock.install({ time: now });
+    await popup.clock.pauseAt(now + 1_000);
+    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+    await expect(popup.locator("#lock-status")).toHaveText("Unlocked");
+
+    // Moves the time without running any timer.
+    await popup.clock.setSystemTime(now + AUTO_LOCK_MINUTES * 60_000 + 1_000);
+    expect(await isUnlocked(background)).toBe(true);
+    await trigger(popup);
+    await expect.poll(() => isUnlocked(background)).toBe(false);
+    await expect(popup.locator("#lock-status")).toHaveText("Locked");
+    await expect(manager.locator("#vault-status")).toHaveText("Vault locked");
+  });
+}
 
 test("a popup window that stays open never shows an outdated message", async ({ context, extensionId, background }) => {
   const manager = await createIdentity(context, extensionId, "Pavel Test", "pavel@example.test");
