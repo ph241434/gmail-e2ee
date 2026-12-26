@@ -44,7 +44,12 @@ test("the new passphrase opens the same identity, contacts and mail, and every w
   await expect(other.locator("#vault-status")).toHaveText("Vault unlocked");
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-  await expect(popup.locator("#lock-status")).toHaveText("Unlocked");
+  // Unlocked from the popup, so that its own "Unlocked." is there to become outdated.
+  await popup.locator("#lock").click();
+  await popup.locator("#unlock-passphrase").fill(PASSPHRASE);
+  await popup.locator("#unlock").click();
+  await expect(popup.locator("#popup-message")).toHaveText("Unlocked.");
+  for (const page of [manager, other]) await expect(page.locator("#vault-status")).toHaveText("Vault unlocked");
   // Opened last, so that it stays in front: in a tab behind others, Chromium sometimes gives
   // a click on a new panel to the page around it.
   const mail = await openMail(context, ME, [ME]);
@@ -67,6 +72,7 @@ test("the new passphrase opens the same identity, contacts and mail, and every w
   await expect(manager.locator("#operation-status")).toContainText("earlier backups still need the old one");
   for (const page of [manager, other]) await expect(page.locator("#vault-status")).toHaveText("Vault locked");
   await expect(popup.locator("#lock-status")).toHaveText("Locked");
+  expect(await popup.locator("#popup-message").textContent()).toBe("");
   await expect(reader.locator("#viewer-text")).toBeHidden();
   await expect(manager.locator("#change-passphrase-form")).toBeHidden();
   await expect(manager.locator("#vault-passphrase")).toBeFocused();

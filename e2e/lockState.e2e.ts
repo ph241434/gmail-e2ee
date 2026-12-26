@@ -104,6 +104,45 @@ for (const { when, trigger } of [
   });
 }
 
+test("a popup window that stays open never shows an outdated message", async ({ context, extensionId, background }) => {
+  const manager = await createIdentity(context, extensionId, "Pavel Test", "pavel@example.test");
+  // The Unlock button inside Gmail opens the popup as a window, which does not close by itself.
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  const message = popup.locator("#popup-message");
+  const unlock = async (page: Page, passphrase = PASSPHRASE) => {
+    const [field, button] = page === popup ? ["#unlock-passphrase", "#unlock"] : ["#vault-passphrase", "#vault-action"];
+    await page.locator(field).fill(passphrase);
+    await page.locator(button).click();
+  };
+  /** Both lines change together, so the message is read once, without waiting for it to go away. */
+  const expectOnlyBadge = async (state: string) => {
+    await expect(popup.locator("#lock-status")).toHaveText(state);
+    expect(await message.textContent()).toBe("");
+  };
+
+  await popup.locator("#lock").click();
+  await expect(message).toHaveText("Locked.");
+  await unlock(manager);
+  await expectOnlyBadge("Unlocked");
+
+  await popup.locator("#lock").click();
+  await unlock(popup);
+  await expect(message).toHaveText("Unlocked.");
+  await manager.locator("#vault-action").click();
+  await expectOnlyBadge("Locked");
+
+  await unlock(popup);
+  await expect(message).toHaveText("Unlocked.");
+  await background.evaluate((name) => chrome.alarms.create(name, { when: Date.now() }), AUTO_LOCK_ALARM);
+  await expectOnlyBadge("Locked");
+
+  await unlock(popup, "definitely the wrong passphrase");
+  await expect(message).toContainText("Unable to unlock");
+  await unlock(manager);
+  await expectOnlyBadge("Unlocked");
+});
+
 test("a locked key manager stays locked after a reload, an unlocked one stays unlocked", async ({ context, extensionId }) => {
   const manager = await createIdentity(context, extensionId, "Pavel Test", "pavel@example.test");
   await manager.reload();

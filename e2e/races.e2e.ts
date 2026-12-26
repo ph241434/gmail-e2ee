@@ -1,7 +1,10 @@
 // Timing regressions: something is locked, replaced or changed while another step is still running.
-// Each test holds one step at a known point, so none of them depends on how fast the computer is.
+// Each test holds one step at a known point, and lets it finish before looking at the result,
+// so none of them depends on how fast the computer is.
 import type { FrameLocator, Page } from "@playwright/test";
-import { composeEncrypted, composeFrame, createIdentity, expect, openMail, PASSPHRASE, test, viewerFrame } from "./fixtures";
+import {
+  composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, PASSPHRASE, test, viewerFrame
+} from "./fixtures";
 
 const ME = "pavel@example.test";
 
@@ -9,6 +12,7 @@ type Held = Window & { held?: boolean; letGo?: () => void; seen?: string[] };
 
 /** Makes the next lock check read "unlocked", then wait until `letGo` is called before it carries on. */
 async function holdNextLockCheck(view: Page | FrameLocator): Promise<void> {
+  await view.locator("body").evaluate(countWork);
   await view.locator("body").evaluate(async () => {
     const page = window as Held;
     const area = chrome.storage.session as unknown as {
@@ -39,6 +43,7 @@ async function holdNextLockCheck(view: Page | FrameLocator): Promise<void> {
 async function holdNextCrypto(
   page: Page, kinds = ["importKey", "deriveKey", "deriveBits", "digest", "sign", "verify", "encrypt", "decrypt"]
 ): Promise<void> {
+  await page.evaluate(countWork);
   await page.evaluate((kinds) => {
     const held = window as Held;
     held.held = false;
@@ -56,11 +61,6 @@ async function holdNextCrypto(
 }
 
 const isHeld = (page: Page) => expect.poll(() => page.evaluate(() => (window as Held).held)).toBe(true);
-const letGo = (view: Page | FrameLocator) => view.locator("body").evaluate(async () => {
-  (window as Held).letGo!();
-  // Long enough for the outdated step to finish and do its damage, if it still can.
-  await new Promise((done) => setTimeout(done, 1_500));
-});
 
 async function openPopup(manager: Page, extensionId: string): Promise<Page> {
   const popup = await manager.context().newPage();
@@ -153,6 +153,8 @@ for (const place of ["popup", "key manager"] as const) {
     await letGo(other);
 
     await expect.poll(() => other.evaluate(() => (window as Held).seen!.join("\n"))).toContain("changed in another window");
+    // The popup keeps saying so: the state shown next to it has not changed since.
+    if (place === "popup") await expect(other.locator(status)).toContainText("changed in another window");
     await expect(other.locator("#identity-fingerprint")).toHaveText(second);
     await expect(manager.locator("#identity-fingerprint")).toHaveText(second);
     await expect(manager.locator("#identity-user-id")).toContainText("Second");

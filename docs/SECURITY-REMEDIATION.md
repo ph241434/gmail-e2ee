@@ -2,11 +2,13 @@
 
 Date: 23 December 2026, updated 24 and 25 December. Branch: `feature/security-hardening`, based on `ef9cdbc`.
 
-This report covers two reviews. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. Both were used as lists of leads: each finding was checked against the code before anything was changed.
+This report covers two reviews and a follow-up. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. All were used as lists of leads: each finding was checked against the code before anything was changed.
 
 **First review:** all 6 high, 10 medium and 1 low findings were real and are fixed. So are the review's additional notes. One of them needed a policy decision, which the project owner has made (see [Policy for replaced keys](#policy-for-replaced-keys)). Checking the code against the Phase 5 list, and then trying it in real Gmail, turned up 9 further problems, also fixed.
 
-**Second review:** it recommended keeping Phase 5 open, because several of those fixes were incomplete. All 6 high and 8 medium findings were real and are fixed; see [Findings from the independent review](#findings-from-the-independent-review). Those latest fixes, and the replaced-key policy, have not been independently reviewed themselves.
+**Second review:** it recommended keeping Phase 5 open, because several of those fixes were incomplete. All 6 high and 8 medium findings were real and are fixed; see [Findings from the independent review](#findings-from-the-independent-review).
+
+**Follow-up review:** on 25 December, at commit `e9c076a`, it confirmed those fixes and the replaced-key policy in the cases that the tests cover. It says itself that it did not try to get around them, so it does not replace such a review. Its 2 medium and 1 low findings were real and are fixed; see [Findings from the follow-up review](#findings-from-the-follow-up-review).
 
 ## Findings from the first review
 
@@ -156,28 +158,45 @@ Added on 24 December 2026 at the project owner's request, after an account was l
 | Same identity | The same current and retired keys are sealed again with a fresh salt and IV. Contacts and their verification are in another database, which is not touched |
 | Checked before saving | The new vault is opened with the new passphrase, and every key is compared in full. A fingerprint alone would miss a lost encryption subkey |
 | Another window changed the vault | The save names the vault it replaces, in one transaction. Otherwise nothing is written |
-| A lock while it is running | A lock that comes before the save stops it. In the few milliseconds of the save itself it no longer does, but then every window is locked anyway |
-| Old sessions | Every window locks. An unlock that began earlier with the old passphrase is refused when it finishes |
+| A lock while it is running | A lock that comes before the save stops it. In the few milliseconds of the save itself it no longer does, but it still locks every window |
+| Old sessions | Once the new vault is saved, every window is told to lock. An unlock that began earlier with the old passphrase is refused when it finishes |
 | A failed write | The old vault and the old passphrase stay in force, and nothing is locked |
+| Saved, but the lock fails | The new passphrase applies. The page says that other windows could not be locked, and to close them or lock them with the toolbar button |
 | A wrong current passphrase | Nothing changes and nothing is locked. The page says so next to the field, and in the status line at the top. The message by the field was added on 25 December 2026, after the status line alone had been missed in live use |
 | Secrets on screen | All passphrase fields are emptied after every attempt that was started. After a typing mistake that is refused at once, they stay, so that it can be corrected |
 
-**Limits.** Backups made earlier keep the passphrase they were made with, and restoring one brings that passphrase back. An old copy of the vault still opens with the old passphrase, so if someone may have both, the key should be rotated as well. On the plain web page, which shares nothing between tabs, only the tab that made the change locks. Another tab that is already unlocked stays so until it is locked or closed, but it cannot overwrite the new vault.
+**Limits.** Saving and locking are two steps, because the vault and the shared unlock are kept in different places. If the key manager page stops working in the instant between them, the new passphrase applies, but nothing is locked and nothing says so. The identity then stays unlocked until it is locked, the time limit of 60 minutes passes, or the browser closes. This was simulated by holding back the lock and closing the page. Leaving the page at that moment in the ordinary way still locked everything.
+
+Backups made earlier keep the passphrase they were made with, and restoring one brings that passphrase back. An old copy of the vault still opens with the old passphrase, so if someone may have both, the key should be rotated as well. On the plain web page, which shares nothing between tabs, only the tab that made the change locks. Another tab that is already unlocked stays so until it is locked or closed, but it cannot overwrite the new vault.
 
 A forgotten passphrase still cannot be recovered. Whether to offer an optional way to recover is undecided, and nothing for it is built.
 
 **The tests.** 21 unit tests are in `tests/changePassphrase.test.ts`. Of 10 browser tests, 4 are in `e2e/changePassphrase.e2e.ts` and 6 in `e2e/races.e2e.ts`. 24 parts of the feature were taken out one at a time, and 23 times a test failed. The other one is the first of two lock checks; the second, at the moment of saving, still stopped the change. The plain web page was tried once by script, also with two tabs.
 
+## Findings from the follow-up review
+
+The review of 25 December 2026 ran all tests again and tried some steps by hand. Each finding was checked against the code first.
+
+| Finding | Severity | What was wrong | Fix |
+| --- | --- | --- | --- |
+| The popup could show "Locked" and "Unlocked." at the same time | Medium | The badge followed the shared lock, but the line below it kept the result of the last click. The toolbar popup closes by itself, but the **Unlock** button inside Gmail opens the same page as a window that stays open. There, the line became wrong after an automatic lock, a lock or unlock in another window, or a passphrase change. The lock itself was never affected | The line is cleared as soon as the lock state it goes with has changed. An error, such as a vault replaced in another window, stays until then |
+| This report promised that every window locks after a passphrase change | Medium | The app reports a lock that fails, and a test covers it, but the report and two code comments left that case out | The wording is corrected [above](#changing-the-vault-passphrase), and a limit found while checking this is added |
+| Some timing tests could pass although the protection was missing | Low | They let the outdated step continue, waited 1.5 seconds and then looked at the result. On a slow enough computer the damage would come later | They now wait until everything that step set off has finished, however long that takes |
+
+**The tests.** One browser test is new and two are extended. The new one and the extended passphrase test fail with the old popup. For the timing tests, protections were removed from the code and the outdated step was slowed down to 3 seconds. The old tests for an outdated lock check in the reader, and for a lock during the handover to Gmail, then still passed. Their new versions fail, as do the other three that were tried this way.
+
+The review also noted that it had not checked the removals described in this report again, and that the test called "the auto-lock alarm locks every page" looks at the key manager only.
+
 ## Validation
 
-Run on 24 December 2026 on Windows 11. The final counts are for the finished code.
+Run on 24 and 25 December 2026 on Windows 11. The final counts are for the finished code.
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
 | Unit and integration tests | `npm test` | 223 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 86 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 87 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
@@ -189,7 +208,7 @@ The tests for the independent review were run against the code before its fixes 
 
 **A CI failure exposed one more gap in finding 5.** The first CI run of these fixes failed the test for a verification withdrawn just before the handover. The most likely reason is the test itself: it waited for the "Unverified" label, which appears before the decision is saved, so on a slow machine the message could leave first. Slowing the save down gave the same failure in 6 of 6 attempts. But the code had a real gap too. If the withdrawal was already saved and only the notice of it was late, the message was still handed over, also in 6 of 6 attempts. That notice normally takes 0 to 2 milliseconds. The compose panel now reads the saved contacts last. The test waits for the save, and there are two of them: one where the notice never arrives, and one where the change happens during that last read. The first fails with the old code. The second fails if the panel ignores notices.
 
-The timing tests hold one step at a known point, so they do not depend on the computer's speed. With the guards they cover removed, all six fail. The key manager's late unlock failed its test before the fix.
+The timing tests hold one step at a known point and let it finish before looking at the result, so they do not depend on the computer's speed. With the guards they cover removed, all six fail. The key manager's late unlock failed its test before the fix.
 
 **The earlier unexplained failure probably has a cause now.** "If Gmail alters the encrypted text..." had once found the message box empty, for no known reason. Whether that was the same thing cannot be proven afterwards. Another test did the same during this work, and it could be recorded. In 14 of 864 attempts, text typed by the test never arrived. It was lost only when typed within a fraction of a second of a new panel appearing, before the panel had its real size. It did not reach the Gmail page either. A person cannot type that early, and the extension's code never cleared the text. Exactly what Chromium does in that moment is not known. The tests now wait until the panel has its size, and then no text was lost in 384 attempts. A layout test that sometimes measured the panel too early was corrected in the same way.
 
