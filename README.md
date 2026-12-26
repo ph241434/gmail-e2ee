@@ -2,6 +2,10 @@
 
 [![CI](https://github.com/ph241434/gmail-e2ee/actions/workflows/ci.yml/badge.svg)](https://github.com/ph241434/gmail-e2ee/actions/workflows/ci.yml)
 
+## Direction
+
+This project is becoming a standalone, offline-capable encryption app for messages and files, with Gmail as an optional integration. That app does not exist yet: today this is a key manager page and a Gmail extension on a shared OpenPGP core. See the [roadmap](ROADMAP.md), the [security remediation report](docs/SECURITY-REMEDIATION.md), and the [proposal for the next phase](docs/PHASE-6-PROPOSAL.md).
+
 ## Status
 
 **This branch (`feature/openpgp-prototype`) replaces the custom RSA message format with standard OpenPGP.** The earlier branches built a custom format with RSA-OAEP, RSA-PSS and AES-GCM; this prototype keeps that project's vault, contacts and trust model but speaks OpenPGP, so messages interoperate with GnuPG, Thunderbird, Proton Mail, Mailvelope and FlowCrypt.
@@ -16,16 +20,16 @@ Implemented:
 - armored public-key import/export, OpenPGP fingerprints
 - persistent contacts with one public key each, verification, key-change detection and history
 - the contact email must be one of the key's self-signed user IDs
-- replaced contact keys are kept, so mail signed with a previously verified key can still be checked
+- mail signed only with a replaced key is refused, unless this browser verified that exact message before the key was replaced
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 134 unit tests, plus 15 browser tests that load the built extension into Chromium
+- 223 unit tests, plus 87 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
 
-This is an educational end-to-end encryption proof of concept intended to eventually integrate with Gmail. It deliberately stays local: no Google APIs, OAuth flow, or key server.
+This is an educational end-to-end encryption project. It deliberately stays local: no Google APIs, OAuth flow, or key server.
 
 ```text
 plaintext -> sign (inside) -> encrypt to recipient + self -> armored PGP message -> decrypt -> verify expected signer -> plaintext
@@ -84,13 +88,18 @@ Lock zeroes the private key's secret parameters through OpenPGP.js and drops eve
 
 **Rotate key** (under Advanced key options, while unlocked) generates a new key for the same name and email and re-seals the vault with the old key kept as a retired key. Retired keys are tried when decrypting and are never used to sign. Contacts must import and verify the new public key. **Replace vault**, by contrast, starts a new identity and discards the old keys.
 
+**Change passphrase** (in the same place, also while unlocked) asks for the current passphrase and twice for the new one. It seals the same current and retired keys again with a fresh salt and IV, opens the result and compares every key before saving it, and then locks every window that shares the unlocked identity. If that lock fails, the page says so: the new passphrase applies, but the other windows have to be closed, or locked with the toolbar button. The fingerprint, the public key, contacts and their verification do not change, and earlier mail stays readable. Nothing is saved if the vault was changed or the identity was locked in another window meanwhile, or if the write fails; the old passphrase then stays valid. Two things it cannot do:
+
+- **Backups made earlier keep the passphrase they were made with.** Download a new backup afterwards. Restoring an earlier one brings its old passphrase back.
+- **It does not make an old copy safe.** Whoever has an earlier copy of the vault and its old passphrase can still open that copy. If that may have happened, rotate the key too.
+
 The passphrase policy requires 12 to 1,024 characters. A forgotten passphrase cannot be recovered.
 
 ### Backup, restore, export and import
 
 Everything is under **Backup and import** (`src/pgp/identityBackup.ts`):
 
-- **Download backup** saves the sealed vault as a JSON file. It contains no unencrypted key material and opens only with the vault passphrase, so it is as strong as that passphrase. Retired keys are included.
+- **Download backup** saves the sealed vault as a JSON file. It contains no unencrypted key material and opens only with the passphrase the vault has at that moment, so it is as strong as that passphrase. Changing the vault passphrase later does not change files you already have. Retired keys are included.
 - **Restore backup** opens the file with its passphrase first and saves it only if that succeeds, so a damaged file or wrong passphrase can never replace a working vault.
 - **Export private key** writes the current key as a standard armored private key protected by a passphrase you choose, for `gpg --import` or another OpenPGP app. Retired keys are not included. The export avoids salt and IV values that look like text, which GnuPG 2.4.8 was seen to mishandle after a batch import. This removes one cause of failure; see the known issue under Interoperability for another.
 - **Import key** takes an existing armored private key, for example from `gpg --export-secret-keys --armor`, unlocks it with its own passphrase if it has one, and seals it in a new vault. Only version 4 keys with valid signing and encryption keys are accepted.
@@ -104,11 +113,19 @@ Contacts live in the separate `gmail-e2ee-openpgp-contacts` database. Each conta
 - Importing a key prefills the name and email from its primary user ID.
 - The contact email must appear in one of the key's self-signed user IDs. Changing the email requires another of the key's addresses and clears verification.
 - One key cannot be saved under two contacts, and one email cannot belong to two contacts.
-- Private keys are rejected on import. Revoked or expired keys, and keys without valid encryption and signing capability, are rejected too.
+- Private keys are rejected on import. So are revoked or expired keys, and keys without valid encryption and signing capability, when they would become a contact's key.
 - New contacts start unverified. Compare the fingerprint through a separate trusted channel, then tick the checkbox.
-- Re-importing the same primary key keeps its trust and stores the new armor, so added user IDs or subkeys are not lost.
+- Re-importing the same primary key keeps its trust and merges in what is new, so added user IDs or subkeys are not lost.
+- Importing a copy that its owner has revoked marks the contact **Key revoked**. The key is no longer encrypted to and no longer vouches for any message, and an older copy cannot undo that. This holds wherever the same key turns up, even after the contact is deleted.
+- If the owner withdraws only one address from a key, trust ends for that address alone.
+- A contact whose key has expired stays in the list and can be given a new key or deleted. Until it is replaced, the old key still vouches for mail it signed while it was valid.
+- A damaged record is set apart and used for nothing. The key manager offers to delete it.
 - A different fingerprint marks the contact **Key changed**, clears verification, and records the old and new fingerprints. Returning to an older key also needs fresh verification.
-- The replaced public key is stored in the history. If you had verified it before it was replaced, it still vouches for older mail it signed, and the app says so when it does. A replaced key that was never verified vouches for nothing.
+- **A replaced key is not trusted for new mail.** A message signed only with one is refused with a security warning that asks you to have it sent again with the current, verified key. The date on a message is never considered, because whoever holds the key chooses it.
+- **Mail you already read stays readable.** When a message is verified while its signer's key is current, the browser records which exact encrypted message that was (a SHA-256 hash of it, no text). After the key is replaced, that message still opens, marked "Earlier message", under the name and address the key was verified for. The record stops counting if the key is revoked, its verification was ever withdrawn, or the contact is deleted.
+- This has a cost: older mail you never opened in this browser with this version is refused once the sender's key is replaced. Records are not in backups, so a new browser starts without any.
+- The same applies to your own earlier keys. Mail you wrote or opened here before rotating stays readable. Mail others sent *to* your earlier key is not affected.
+- To trust a replaced key again, load it for the contact and verify its fingerprint again. Nothing does that by itself.
 - User IDs that do not carry a valid self-signature from the key owner are ignored, since anyone can append one to someone else's key.
 - Writes use revision checks, so a stale tab cannot overwrite a newer decision. The app re-reads a saved contact before every encrypt or decrypt.
 
@@ -116,7 +133,7 @@ Fingerprints are OpenPGP fingerprints (40 hex digits for v4 keys), shown in the 
 
 ## Recipients
 
-`resolveRecipients` in `src/contacts/recipients.ts` turns a list of addresses into keys. An address is ready only if it is your own or a saved contact whose current key is verified. If any address is unknown, unverified, or has a changed key, nothing is encrypted and each problem is listed. Sending to some recipients while silently leaving one out would be worse than stopping.
+`resolveRecipients` in `src/contacts/recipients.ts` turns a list of addresses into keys. An address is ready only if it is your own or a saved contact whose current key is verified. If any address is unknown, unverified, or has a changed, expired or revoked key, nothing is encrypted and each problem is listed. Sending to some recipients while silently leaving one out would be worse than stopping.
 
 In the demo page, the **Encrypt to** card supplies the main recipient and **Also send to** takes more addresses.
 
@@ -138,12 +155,14 @@ The `extension/` folder packages the same code as a Manifest V3 Chrome extension
 - **Background worker** (`background.ts`): never handles keys or plaintext. It locks the identity 60 minutes after it was unlocked.
 
 - **Content script** (`content/gmail.ts`): runs in the Gmail page with no keys and no plaintext. It finds armored messages and compose boxes, places the two frames below, and inserts finished armored text.
-- **Reader frame** (`viewer.html`): replaces each encrypted message. It decrypts with your current and retired keys and requires a signature from you, a verified contact, or a contact key you verified before it was replaced. It says who signed, and warns if that is not the sender Gmail displays. Unsigned, unverified, tampered or misaddressed messages show an explanation and no text.
+- **Reader frame** (`viewer.html`): replaces each encrypted message. It decrypts with your current and retired keys and requires a signature made with your current key or a verified contact's current key. A message signed only with a replaced key is refused with a warning, unless it was verified here before. It says who signed, and warns if that is not the sender Gmail displays. Unsigned, unverified, tampered or misaddressed messages show an explanation and no text.
 - **Compose frame** (`compose.html`): opened by the **Encrypt with Gmail E2EE** button, in place of Gmail's own editor. You type the message there; recipients are pre-filled from To and CC and must all be verified contacts. Only the armored result is handed to the page, and you send it with Gmail's Send button.
 
 The Gmail page is treated as untrusted: it autosaves whatever is typed into it, so the message is typed only in a frame on the extension's own origin, which page scripts cannot read. The frames never ask for the vault passphrase; they offer a button that opens the extension's own unlock window.
 
 It requests only the `storage` and `alarms` permissions, and runs only on `https://mail.google.com`. Its pages allow no inline or remote scripts and can be framed only by Gmail.
+
+**AI browser assistants block the panels.** While an assistant such as ChatGPT or Claude controls the Gmail tab, its extension blanks or removes other extensions' frames, including these. That also keeps the assistant from reading them, so it is not worked around. If it happens to the compose panel, Gmail's own editor comes back with a notice that text typed there is not encrypted. If it happens to a message, a notice takes its place. Use Gmail E2EE in a tab that no assistant controls.
 
 ### What has and has not been tested
 
@@ -180,9 +199,10 @@ This does not hide sender and recipient addresses, timestamps, message size, rou
 - The private key exists as bytes in JavaScript memory while unlocked. Code running in this origin can use or copy it, and capture the passphrase.
 - **Surreptitious forwarding:** OpenPGP.js 6.3.2 does not write the "intended recipient" signature data, so a recipient can decrypt your signed message and re-encrypt it, signature intact, to someone else. The signature proves you wrote it, not who you wrote it to.
 - Fingerprint verification depends on a separate trusted channel; importing a key proves nothing about who owns it.
-- Contacts, trust records and history are stored unencrypted and are not signed or tamper-proof against code running in this origin.
+- Contacts, trust records, history and the list of verified messages are stored unencrypted and are not signed or tamper-proof against code running in this origin.
 - There is no passphrase recovery and no automatic sync between devices. A backup file or exported key must be moved by hand, and each is only as strong as its passphrase. Replacing or deleting the vault without a backup makes every message encrypted to it unreadable. Rotating the key does not.
 - Contacts and their trust decisions are not part of a backup.
+- The record of messages verified before a key was replaced shows only that this browser saw them in time. If someone was already using a stolen key back then, their message is on record too. Import the owner's revocation to end that.
 - Rotation does not publish a revocation for the old key, and contacts learn about the new key only when you send it to them.
 - Messages are plain text. Subjects, attachments and HTML bodies are not handled yet. In Gmail, the subject line and every other header stay visible to Google.
 - The Gmail page decides where the extension's frames appear and can cover or imitate them, though it cannot read them.
@@ -212,7 +232,7 @@ npm run test:e2e
 3. To write to someone else, open **Public key text** on the **Encrypt to** card, paste their armored public key, select **Import recipient key**, optionally **Save as contact**, compare the fingerprint with them, and tick the checkbox. To include more people, list the emails of other verified contacts in **Also send to**.
 4. To read their reply, import their key on the **Expected signer** card the same way, paste their message, and select **Decrypt and verify**.
 
-Under **Advanced key options** you can use a temporary identity that is never saved, rotate your key, or replace or delete the saved vault. Under **Backup and import** you can download or restore a backup, export your key for other OpenPGP apps, or import a key you already have.
+Under **Advanced key options** you can use a temporary identity that is never saved, change your passphrase, rotate your key, or replace or delete the saved vault. Under **Backup and import** you can download or restore a backup, export your key for other OpenPGP apps, or import a key you already have.
 
 The old RSA prototype's data (`gmail-e2ee` and `gmail-e2ee-contacts` databases) is left untouched and is not read by this branch.
 
@@ -242,7 +262,7 @@ src/
   pgp/
     keys.ts                     pinned OpenPGP config, key generation, public-key parsing, fingerprints
     identityBackup.ts           backup, restore, private-key export and import
-    identityVault.ts            passphrase-sealed identity key, rotation, retired keys
+    identityVault.ts            passphrase-sealed identity key, passphrase change, rotation, retired keys
     message.ts                  sign-then-encrypt and decrypt-and-verify
   storage/
     contactStorage.ts           IndexedDB contacts with revision checks
@@ -264,9 +284,12 @@ tests/
   keySession.test.ts
   pgp.test.ts
   recipientsAndSigners.test.ts
+  securityRegressions.test.ts
 ```
 
 ## Next Milestones
+
+The [roadmap](ROADMAP.md) sets the order. These smaller items are not scheduled yet:
 
 - PGP/MIME (RFC 3156) with protected headers, so subjects and attachments are covered.
 - Key discovery through WKD.

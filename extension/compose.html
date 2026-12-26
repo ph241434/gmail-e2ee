@@ -16,11 +16,18 @@
             title="Every address must be you or a verified contact" placeholder="alice@example.com, bob@example.com">
         </div>
         <label for="compose-text" class="visually-hidden">Message</label>
-        <textarea id="compose-text" spellcheck="true" placeholder="Message (stays in this box until it is encrypted)"></textarea>
-        <ul id="compose-problems" class="frame-problems" role="alert" hidden></ul>
-        <div class="button-row">
-          <button id="compose-encrypt" type="submit">Encrypt and insert</button>
-          <button id="compose-cancel" class="secondary-button" type="button">Cancel</button>
+        <textarea id="compose-text" spellcheck="false" writingsuggestions="false" placeholder="Message (stays in this box until it is encrypted)"></textarea>
+        <div id="compose-fallback" hidden>
+          <label for="compose-armored">Encrypted text</label>
+          <textarea id="compose-armored" rows="4" readonly spellcheck="false"></textarea>
+          <button id="compose-copy" class="secondary-button" type="button">Copy encrypted text</button>
+        </div>
+        <div class="compose-actions">
+          <ul id="compose-problems" class="frame-problems" role="alert" hidden></ul>
+          <div class="button-row">
+            <button id="compose-encrypt" type="submit">Encrypt and insert</button>
+            <button id="compose-cancel" class="secondary-button" type="button">Cancel</button>
+          </div>
         </div>
       </form>
     </main>

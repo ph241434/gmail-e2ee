@@ -2,6 +2,8 @@
 
 Prepared November 14, 2026, and revised December 20 and 23, 2026 after the extension was checked by hand in the real Gmail website, first with one account and then between two. This report describes the source on `feature/gmail-integration`, the last branch of the stack listed under [Branches and merge order](#branches-and-merge-order). It replaces the October 14 report, which described the earlier custom RSA design.
 
+> **Update, December 23, 2026.** The project's goal has changed to a standalone encryption app; see the [roadmap](../ROADMAP.md). The branch `feature/security-hardening` adds the fixes from two security reviews, with 223 unit tests and 87 browser tests passing; see the [remediation report](SECURITY-REMEDIATION.md). The rest of this report describes the state before those changes.
+
 ## Project Position
 
 The project is an educational end-to-end encryption tool for Gmail, built on standard OpenPGP. It has two front ends over one core:
@@ -30,7 +32,7 @@ A contact is a name, an email and one OpenPGP public key. The email must be one 
 Two rules decide what happens to a message:
 
 - **Sending:** every recipient must be the user or a contact whose current key is verified. If any recipient is not, nothing is encrypted.
-- **Reading:** a message is shown only if it is signed by the user, a verified contact, or a contact key that was verified before it was replaced.
+- **Reading:** a message is shown only if it is signed by the user, a verified contact, or a contact key that was verified before it was replaced. (Since tightened: see the note at the top. A replaced key now vouches only for messages already verified before the replacement.)
 
 ### Messages
 
@@ -153,7 +155,7 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 
 ## Not Verified
 
-- **The update notice in real Gmail** (bug 6): built and reasoned about, not yet seen on screen.
+- **The update notice in real Gmail** (bug 6): not seen during these checks. It was seen working on December 23, 2026.
 - **Gmail changes.** Finding compose windows, reading recipients and inserting text rely on Gmail markup that Google can change at any time; the December 20 check shows only that it worked then.
 - **Open messages following a contact's verification in real Gmail.** Covered by a browser test only.
 - **Use by two different people.** The two-account check had one person on both sides.

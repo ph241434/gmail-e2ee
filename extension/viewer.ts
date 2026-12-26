@@ -1,8 +1,10 @@
 import "../src/style.css";
 import "./extension.css";
-import { describeSigner, listTrustedSigners } from "../src/contacts/signers";
-import { getDecryptionKeys, releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
-import { decryptMessage, MessageDecryptionError } from "../src/pgp/message";
+import { readMessage } from "../src/contacts/readMessage";
+import { listTrustedSigners } from "../src/contacts/signers";
+import { releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
+import { formatFingerprint } from "../src/pgp/keys";
+import { MessageDecryptionError } from "../src/pgp/message";
 import { ContactStore } from "../src/storage/contactStorage";
 import { element, frameId, onPageMessage, openUnlockWindow, postToPage, reportHeight } from "./frame";
 import { loadUnlockedIdentity, onContactsChanged, onUnlockedIdentityChanged } from "./session";
@@ -42,6 +44,7 @@ function explain(error: unknown): string {
     case "unknown-signer":
       return `Signed with a key you have not verified (key ID ${error.signerKeyIds.join(", ") || "unknown"}). ` +
         "Save and verify the sender in the key manager to read it.";
+    case "replaced-key": return "Not shown: signed with a key that has been replaced.";
   }
 }
 
@@ -59,16 +62,25 @@ async function render(): Promise<void> {
       return;
     }
     const signers = await listTrustedSigners(contacts, identity);
-    const result = await decryptMessage(armored, getDecryptionKeys(identity), signers.map((signer) => signer.key));
+    const message = await readMessage({ armored, identity, signers, history: contacts, remember: true });
     if (current !== renderCount) return;
-    const signer = signers.find((candidate) => candidate.fingerprint === result.signerFingerprint)!;
+    const emails = message.signers.map((signer) => signer.email);
     // The page's idea of the sender is only a hint; say so when it disagrees with the signature.
-    const mismatch = claimedSender && claimedSender !== signer.email
-      ? `Gmail shows this message as from ${claimedSender}, but it was signed by ${signer.email}.`
+    const mismatch = claimedSender && !emails.includes(claimedSender)
+      ? emails[0]
+        ? `Gmail shows this message as from ${claimedSender}, but it was signed by ${emails.filter(Boolean).join(" or ")}.`
+        : `Gmail shows this message as from ${claimedSender}, but nothing here confirms that this key is theirs. Key ${formatFingerprint(message.signerFingerprint)}.`
       : undefined;
-    show({ status: `Decrypted. ${describeSigner(signer)}`, mode: "ok", text: result.text || "(empty message)", warning: mismatch });
+    show({
+      status: message.current ? `Decrypted. ${message.description}` : `Earlier message. ${message.description}`,
+      // Only a key in use now earns the look of a verified message.
+      mode: message.current ? "ok" : "info",
+      text: message.text || "(empty message)", warning: mismatch
+    });
   } catch (error) {
-    if (current === renderCount) show({ status: explain(error), mode: "error" });
+    if (current !== renderCount) return;
+    const replacedKey = error instanceof MessageDecryptionError && error.reason === "replaced-key";
+    show({ status: explain(error), mode: "error", warning: replacedKey ? error.message : undefined });
   } finally {
     releaseIdentity(identity);
   }

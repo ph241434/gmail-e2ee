@@ -236,10 +236,10 @@ describe("persistent OpenPGP contacts and trust", () => {
 
   test("contact and identity vault stores remain independent", async () => {
     const contact = await verified();
-    await saveIdentityVault(vault, factory);
-    await deleteIdentityVault(factory);
+    await saveIdentityVault(vault, undefined, factory);
+    await deleteIdentityVault(vault, factory);
     expect(await store.get(contact.id)).toEqual(contact);
-    await saveIdentityVault(vault, factory);
+    await saveIdentityVault(vault, undefined, factory);
     await store.delete(contact.id, contact.revision);
     expect(await loadIdentityVault(factory)).toEqual(vault);
   });
@@ -320,7 +320,7 @@ describe("persistent OpenPGP contacts and trust", () => {
 
 async function writeRaw(factory: IDBFactory, record: unknown): Promise<void> {
   const database = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = factory.open(CONTACT_DATABASE_NAME, 1);
+    const request = factory.open(CONTACT_DATABASE_NAME);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });

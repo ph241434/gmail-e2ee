@@ -1,5 +1,6 @@
 import * as openpgp from "openpgp";
-import { normalizeFingerprint, OPENPGP_CONFIG } from "./keys";
+import { bytesToBase64, toUint8Array } from "../crypto/encoding";
+import { inspectPublicKey, normalizeFingerprint, OPENPGP_CONFIG } from "./keys";
 
 export class MessageEncryptionError extends Error {
   constructor(message: string) {
@@ -14,6 +15,7 @@ export type DecryptFailureReason =
   | "damaged"         // failed integrity checks
   | "unsigned"        // decrypted, but carries no signature
   | "unknown-signer"  // signed by a key that is not among the expected signers
+  | "replaced-key"    // signed only by a key that has been replaced, and not known from before that
   | "bad-signature";  // names an expected signer, but the signature does not verify
 
 export class MessageDecryptionError extends Error {
@@ -26,6 +28,13 @@ export class MessageDecryptionError extends Error {
     super(message);
     this.name = "MessageDecryptionError";
   }
+}
+
+/** Keys that have been replaced. They vouch only for messages that `isKnown` recognises, never for a new one. */
+export interface ReplacedSigners {
+  keys: openpgp.PublicKey[];
+  /** Asked only after the signature by this replaced key has been verified. */
+  isKnown(signerFingerprint: string): Promise<boolean>;
 }
 
 export interface DecryptedMessage {
@@ -45,6 +54,10 @@ export async function encryptMessage(
   sender: openpgp.PrivateKey
 ): Promise<string> {
   const senderPublic = sender.toPublic();
+  // An expired identity still unlocks, to read old mail and to rotate, but must not send.
+  if ((await inspectPublicKey(senderPublic)).validity !== "valid") {
+    throw new MessageEncryptionError("Your own key has expired or was revoked. Rotate it in the key manager before sending.");
+  }
   const encryptionKeys = uniqueByFingerprint([...recipients, senderPublic]);
   try {
     return await openpgp.encrypt({
@@ -63,13 +76,19 @@ export async function encryptMessage(
  * Decrypts and requires a valid signature from one of `expectedSigners`.
  * Plaintext is never returned unless the signature verified. `recipient` may list
  * several keys (the current key and retired ones); whichever the message names is used.
+ *
+ * A message signed only by one of the `replaced` keys is refused unless it is already known.
+ * The date in a signature is chosen by whoever holds the key, so it is never considered.
  */
 export async function decryptMessage(
   armoredMessage: string,
   recipient: openpgp.PrivateKey | openpgp.PrivateKey[],
-  expectedSigners: openpgp.PublicKey[]
+  expectedSigners: openpgp.PublicKey[],
+  replaced: ReplacedSigners = { keys: [], isKnown: async () => false }
 ): Promise<DecryptedMessage> {
   const message = await readArmoredMessage(armoredMessage);
+  // Current keys come first, here and in OpenPGP.js, which uses the first key a signature names.
+  const signers = [...expectedSigners, ...replaced.keys];
   let result: Awaited<ReturnType<typeof openpgp.decrypt<string>>>;
   try {
     // Signatures are checked below rather than with expectSigned, so a failure can say
@@ -77,7 +96,7 @@ export async function decryptMessage(
     result = await openpgp.decrypt({
       message,
       decryptionKeys: recipient,
-      verificationKeys: expectedSigners,
+      verificationKeys: signers,
       format: "utf8",
       config: OPENPGP_CONFIG
     }) as typeof result;
@@ -91,8 +110,9 @@ export async function decryptMessage(
     throw new MessageDecryptionError("The message is not signed, so its sender cannot be confirmed.", "unsigned");
   }
   let namesExpectedSigner = false;
+  const signedByReplaced: string[] = [];
   for (const signature of result.signatures) {
-    const signer = expectedSigners.find((key) => key.getKeys(signature.keyID).length > 0);
+    const signer = signers.find((key) => key.getKeys(signature.keyID).length > 0);
     if (!signer) continue;
     namesExpectedSigner = true;
     try {
@@ -100,12 +120,30 @@ export async function decryptMessage(
     } catch {
       continue;
     }
-    return { text: result.data, signerFingerprint: normalizeFingerprint(signer.getFingerprint()) };
+    const signerFingerprint = normalizeFingerprint(signer.getFingerprint());
+    if (expectedSigners.includes(signer)) return { text: result.data, signerFingerprint };
+    signedByReplaced.push(signerFingerprint);
+  }
+  for (const signerFingerprint of signedByReplaced) {
+    if (await replaced.isKnown(signerFingerprint)) return { text: result.data, signerFingerprint };
   }
   const signerKeyIds = result.signatures.map((signature) => signature.keyID.toHex().toUpperCase());
+  if (signedByReplaced.length) {
+    throw new MessageDecryptionError("The message is signed only with a key that has been replaced.", "replaced-key", signerKeyIds);
+  }
   throw namesExpectedSigner
     ? new MessageDecryptionError("The signature does not match the message.", "bad-signature", signerKeyIds)
     : new MessageDecryptionError("The message is not signed by the expected sender.", "unknown-signer", signerKeyIds);
+}
+
+/**
+ * Identifies one exact encrypted message: SHA-256 over its bytes, without the armor, whose
+ * line breaks Gmail may change. It says nothing about the text to someone who has only this.
+ */
+export async function getMessageDigest(armoredMessage: string): Promise<string> {
+  await readArmoredMessage(armoredMessage);
+  const { data } = await openpgp.unarmor(armoredMessage.trim());
+  return bytesToBase64(await crypto.subtle.digest("SHA-256", toUint8Array(data as Uint8Array<ArrayBuffer>)));
 }
 
 /** Lists the key IDs a message is encrypted to, without decrypting it. */

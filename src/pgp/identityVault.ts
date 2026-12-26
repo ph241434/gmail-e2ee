@@ -3,8 +3,10 @@ import { base64ToArrayBuffer, bytesToBase64, textToBytes } from "../crypto/encod
 import {
   describePublicKey,
   generateIdentityKey,
+  inspectPublicKey,
   isOpenPgpFingerprint,
   normalizeFingerprint,
+  normalizeIdentityDetails,
   OPENPGP_CONFIG,
   type IdentityDetails,
   type ParsedPublicKey
@@ -14,7 +16,7 @@ export const IDENTITY_VAULT_VERSION = 1;
 export const IDENTITY_VAULT_PBKDF2_ITERATIONS = 600_000;
 export const IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH = 12;
 export const IDENTITY_VAULT_MAX_PASSPHRASE_LENGTH = 1_024;
-/** Retired keys are kept to read old mail; the cap only bounds vault size. */
+/** Retired keys are kept to read old mail. The cap bounds vault size; reaching it is never silent. */
 export const IDENTITY_VAULT_MAX_RETIRED_KEYS = 20;
 
 const PBKDF2_SALT_LENGTH_BYTES = 16;
@@ -65,6 +67,29 @@ export class IdentityVaultUnlockError extends Error {
   }
 }
 
+export class IdentityVaultVerificationError extends Error {
+  constructor() {
+    super("The newly sealed vault did not pass its check, so it was not used.");
+    this.name = "IdentityVaultVerificationError";
+  }
+}
+
+export class RetiredKeyLimitError extends Error {
+  constructor() {
+    super(`This vault already keeps ${IDENTITY_VAULT_MAX_RETIRED_KEYS} earlier keys. Rotating again would remove the oldest, and mail encrypted to it could no longer be read.`);
+    this.name = "RetiredKeyLimitError";
+  }
+}
+
+/**
+ * Name and email for this identity's next key. Keys made elsewhere may have no name, or
+ * one this app does not write, so the email stands in for it.
+ */
+export function rotationDetails(user: IdentityDetails): IdentityDetails {
+  const name = user.name.replace(/[\x00-\x1f\x7f<>]/g, "").trim().slice(0, 80).trim();
+  return normalizeIdentityDetails({ name: name || user.email.slice(0, 80), email: user.email });
+}
+
 export async function createTemporaryIdentity(details: IdentityDetails): Promise<UnlockedIdentity> {
   const privateKey = await generateIdentityKey(details);
   return { privateKey, publicKey: await describePublicKey(privateKey.toPublic()), retiredKeys: [] };
@@ -81,16 +106,21 @@ export async function createIdentityVault(
 
 /**
  * Replaces the current key with a new one for the same name and email, and keeps the
- * old key (and earlier retired keys) so mail encrypted to them stays readable.
+ * old key (and earlier retired keys) so mail encrypted to them stays readable. At the
+ * limit it refuses, unless the caller has the user's agreement to drop the oldest key.
  */
 export async function rotateIdentityVault(
   candidate: unknown,
-  passphrase: string
+  passphrase: string,
+  options: { dropOldestRetiredKey?: boolean } = {}
 ): Promise<{ vault: IdentityVault; identity: UnlockedIdentity }> {
   // Unlock a private copy, so the caller's live identity can be released independently.
   const previous = await unlockIdentityVault(candidate, passphrase);
   try {
-    const privateKey = await generateIdentityKey(previous.publicKey.primaryUser);
+    if (previous.retiredKeys.length >= IDENTITY_VAULT_MAX_RETIRED_KEYS && !options.dropOldestRetiredKey) {
+      throw new RetiredKeyLimitError();
+    }
+    const privateKey = await generateIdentityKey(rotationDetails(previous.publicKey.primaryUser));
     const identity: UnlockedIdentity = {
       privateKey,
       publicKey: await describePublicKey(privateKey.toPublic()),
@@ -103,6 +133,34 @@ export async function rotateIdentityVault(
   }
 }
 
+/**
+ * Seals the same keys under a new passphrase, with a fresh salt and IV. Nothing else about
+ * the identity changes. The result is opened again and compared key by key before it is
+ * returned, so a caller never saves a vault that the new passphrase does not open.
+ */
+export async function changeVaultPassphrase(
+  candidate: unknown,
+  currentPassphrase: string,
+  newPassphrase: string
+): Promise<IdentityVault> {
+  validatePassphrase(newPassphrase);
+  if (newPassphrase === currentPassphrase) {
+    throw new IdentityVaultPassphraseError("The new passphrase must be different from the current one.");
+  }
+  // Private copies, so an identity the caller has unlocked is neither used nor released.
+  const before = await unlockIdentityVault(candidate, currentPassphrase);
+  let after: UnlockedIdentity | undefined;
+  try {
+    const vault = await sealIdentity(before, newPassphrase);
+    after = await unlockIdentityVault(vault, newPassphrase).catch(() => undefined);
+    if (!after || !holdsSameSecretKeys(before, after)) throw new IdentityVaultVerificationError();
+    return vault;
+  } finally {
+    releaseIdentity(before);
+    releaseIdentity(after);
+  }
+}
+
 export async function unlockIdentityVault(candidate: unknown, passphrase: string): Promise<UnlockedIdentity> {
   // The parsed keys keep views into the decrypted buffer, so it cannot be zeroed here
   // without corrupting them. releaseIdentity() zeroes the secret parameters on lock.
@@ -112,9 +170,10 @@ export async function unlockIdentityVault(candidate: unknown, passphrase: string
     validatePassphrase(passphrase);
     const vault = validateVault(candidate);
     const retiredFingerprints = vault.retiredFingerprints ?? [];
-    const storedPublic = await describePublicKey(
-      await openpgp.readKey({ armoredKey: vault.publicKeyArmored, config: OPENPGP_CONFIG })
-    );
+    const storedKey = await openpgp.readKey({ armoredKey: vault.publicKeyArmored, config: OPENPGP_CONFIG });
+    if (storedKey.isPrivate()) throw new Error("The public-key field holds a private key.");
+    // Whatever its validity: an expired identity must still open, to read old mail and rotate.
+    const storedPublic = await inspectPublicKey(storedKey);
     if (storedPublic.fingerprint !== vault.fingerprint) throw new Error("Stored fingerprint mismatch.");
     const sealingKey = await deriveSealingKey(passphrase, new Uint8Array(base64ToArrayBuffer(vault.kdf.salt)));
     plaintext = new Uint8Array(await crypto.subtle.decrypt(
@@ -145,6 +204,24 @@ export async function unlockIdentityVault(candidate: unknown, passphrase: string
 export function releaseIdentity(identity: UnlockedIdentity | undefined): void {
   if (!identity) return;
   [identity.privateKey, ...identity.retiredKeys].forEach(clearPrivateKey);
+}
+
+/** True when both hold the same keys with the same public details, addresses and expiry included. */
+export function isSameIdentity(left: UnlockedIdentity, right: UnlockedIdentity): boolean {
+  return left.publicKey.armoredKey === right.publicKey.armoredKey && left.retiredKeys.length === right.retiredKeys.length &&
+    left.retiredKeys.every((key, index) => key.getFingerprint() === right.retiredKeys[index].getFingerprint());
+}
+
+/** Compares everything in every key, secret parts and subkeys included. A fingerprint covers only the primary key. */
+function holdsSameSecretKeys(left: UnlockedIdentity, right: UnlockedIdentity): boolean {
+  const [leftKeys, rightKeys] = [getDecryptionKeys(left), getDecryptionKeys(right)];
+  return leftKeys.length === rightKeys.length &&
+    leftKeys.every((key, index) => bytesEqual(key.write(), rightKeys[index].write()));
+}
+
+/** True for the identity that had this key, including after it was rotated. */
+export function hasOwnKey(identity: UnlockedIdentity, fingerprint: string): boolean {
+  return getDecryptionKeys(identity).some((key) => normalizeFingerprint(key.getFingerprint()) === fingerprint);
 }
 
 /** Every key that may decrypt mail for this identity: the current key first, then retired ones. */
@@ -236,7 +313,7 @@ function aesGcmParameters(
   };
 }
 
-/** Checks the shape of stored vault data. It does not prove the data opens. */
+/** Checks the shape of stored vault data and keeps only known fields. It does not prove the data opens. */
 export function validateVault(candidate: unknown): IdentityVault {
   if (!isRecord(candidate) || !isRecord(candidate.kdf) || !isRecord(candidate.wrapping)) {
     throw new Error("Vault format is unsupported.");
@@ -261,7 +338,18 @@ export function validateVault(candidate: unknown): IdentityVault {
       base64ToArrayBuffer(candidate.encryptedPrivateKey).byteLength === 0) {
     throw new Error("Vault binary fields have invalid lengths.");
   }
-  return candidate as unknown as IdentityVault;
+  if (candidate.publicKeyArmored.includes("PRIVATE KEY")) throw new Error("The public-key field holds a private key.");
+  return {
+    version: IDENTITY_VAULT_VERSION,
+    format: "openpgp-v4",
+    kdf: { name: "PBKDF2", hash: "SHA-256", iterations: IDENTITY_VAULT_PBKDF2_ITERATIONS, salt: kdf.salt },
+    wrapping: { name: "AES-GCM", keyLength: 256 },
+    fingerprint: candidate.fingerprint,
+    publicKeyArmored: candidate.publicKeyArmored,
+    iv: candidate.iv,
+    encryptedPrivateKey: candidate.encryptedPrivateKey,
+    ...(retiredFingerprints ? { retiredFingerprints: [...retiredFingerprints as string[]] } : {})
+  };
 }
 
 function concatenate(chunks: Uint8Array[]): Uint8Array<ArrayBuffer> {

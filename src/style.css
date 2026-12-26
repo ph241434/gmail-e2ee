@@ -55,9 +55,17 @@ output { display: block; min-height: 156px; overflow-wrap: anywhere; white-space
 .key-vault-section { padding: 16px 0; border-bottom: 1px solid #dce3ea; }
 .vault-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
 .passphrase-field { flex: 1 1 240px; max-width: 420px; min-width: 0; }
+.field-problem { margin: 6px 0 0; color: #903a20; font-size: 0.82rem; font-weight: 600; line-height: 1.4; }
+/* Keeps the fields and the button beside it level while the message is shown. */
+.vault-controls:has(> * > .field-problem) > :not(:has(> .field-problem)) { margin-bottom: calc(6px + 0.82rem * 1.4); }
+input[aria-invalid="true"] { border-color: #903a20; }
 details > summary { width: fit-content; max-width: 100%; min-height: 36px; padding: 7px 0; color: #46545f; font-size: 0.84rem; font-weight: 600; cursor: pointer; }
 details[open] > summary { margin-bottom: 10px; }
 .advanced-options { margin-top: 10px; }
+.form-note { margin: 0; color: #52606a; font-size: 0.82rem; line-height: 1.5; }
+/* Lined up along the top, so that a message of any length moves no field. */
+#change-passphrase-form { display: grid; align-items: start; }
+#change-passphrase-form > * { margin-bottom: 0; }
 .advanced-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .advanced-options .vault-controls { margin-top: 14px; }
 .public-key-section { padding: 20px 0; border-bottom: 1px solid #dce3ea; }
@@ -98,6 +106,14 @@ dialog { width: min(440px, calc(100% - 32px)); border: 1px solid #cbd5df; border
 dialog::backdrop { background: rgb(24 32 38 / 0.4); }
 dialog p { color: #52606a; font-size: 0.9rem; }
 .confirmation-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; margin-top: 24px; }
+@media (min-width: 800px) {
+  #change-passphrase-form { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  #change-passphrase-form .passphrase-field { max-width: none; }
+  /* Past the labels, level with the fields. */
+  #change-passphrase { margin-top: calc(0.88rem * 1.5 + 7px); }
+  #change-passphrase-form .form-note { grid-column: 1 / -1; }
+}
+@media (min-width: 641px) and (max-width: 799px) { #change-passphrase { justify-self: start; } }
 @media (max-width: 640px) {
   .app-shell { width: calc(100% - 28px); padding-top: 20px; }
   .masthead { align-items: start; flex-wrap: wrap; gap: 10px; }

@@ -2,12 +2,14 @@ import "../src/style.css";
 import "./extension.css";
 import { releaseIdentity, unlockIdentityVault, type UnlockedIdentity } from "../src/pgp/identityVault";
 import { formatFingerprint } from "../src/pgp/keys";
-import { loadIdentityVault } from "../src/storage/identityVaultStorage";
+import { IdentityVaultConflictError, isSameVault, loadIdentityVault } from "../src/storage/identityVaultStorage";
+import { clearPassphraseProblem, explainPassphraseProblems } from "../src/ui/passphraseProblem";
 import {
+  beginUnlock,
   clearUnlockedIdentity,
   loadUnlockedIdentity,
   onUnlockedIdentityChanged,
-  saveUnlockedIdentity
+  publishUnlockedIdentity
 } from "./session";
 
 // The popup is drawn by Chrome itself, so it is the safe place to type the vault
@@ -24,23 +26,37 @@ const unlockButton = element<HTMLButtonElement>("unlock");
 const lockButton = element<HTMLButtonElement>("lock");
 const keyManagerButton = element<HTMLButtonElement>("open-key-manager");
 
+type Mode = "unlocked" | "locked" | "setup";
+
 let busy = false;
+let renderCount = 0;
+/** The lock state the message goes with, or undefined until the next render finds out. */
+let messageMode: Mode | undefined;
+
+function say(text: string, mode?: Mode): void {
+  message.textContent = text;
+  messageMode = mode;
+}
 
 unlockForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy) return;
   busy = true;
   unlockButton.disabled = true;
-  message.textContent = "Unlocking...";
+  say("Unlocking...");
   let identity: UnlockedIdentity | undefined;
   try {
+    const attempt = await beginUnlock();
     const vault = await loadIdentityVault();
     if (vault === undefined) throw new Error("No saved identity. Open the key manager to create one.");
     identity = await unlockIdentityVault(vault, passphraseInput.value);
-    await saveUnlockedIdentity(identity);
-    message.textContent = "Unlocked.";
+    // Unlocking takes a moment. Never share an identity that was locked, replaced or deleted meanwhile.
+    await publishUnlockedIdentity(identity, attempt, async () => {
+      if (!isSameVault(vault, await loadIdentityVault())) throw new IdentityVaultConflictError();
+    });
+    say("Unlocked.", "unlocked");
   } catch (error) {
-    message.textContent = error instanceof Error ? error.message : "Unable to unlock.";
+    say(error instanceof Error ? error.message : "Unable to unlock.");
   } finally {
     // The shared copy lives in session storage; this page does not need its own.
     releaseIdentity(identity);
@@ -53,7 +69,7 @@ unlockForm.addEventListener("submit", async (event) => {
 
 lockButton.addEventListener("click", async () => {
   await clearUnlockedIdentity();
-  message.textContent = "Locked.";
+  say("Locked.", "locked");
   await render();
 });
 
@@ -62,17 +78,29 @@ keyManagerButton.addEventListener("click", () => void chrome.runtime.openOptions
 onUnlockedIdentityChanged(() => void render());
 
 async function render(): Promise<void> {
+  const current = ++renderCount;
   let identity: UnlockedIdentity | undefined;
   let vaultExists = false;
   try {
     identity = await loadUnlockedIdentity();
     vaultExists = (await loadIdentityVault()) !== undefined;
   } catch (error) {
-    message.textContent = error instanceof Error ? error.message : "Storage is unavailable.";
+    say(error instanceof Error ? error.message : "Storage is unavailable.");
   }
-  const mode = identity ? "unlocked" : vaultExists ? "locked" : "setup";
+  // A lock or unlock that happened meanwhile has its own, newer call.
+  if (current !== renderCount) {
+    releaseIdentity(identity);
+    return;
+  }
+  const mode: Mode = identity ? "unlocked" : vaultExists ? "locked" : "setup";
   lockStatus.textContent = { unlocked: "Unlocked", locked: "Locked", setup: "No saved identity" }[mode];
   lockStatus.dataset.mode = mode;
+  // This page can stay open as a window of its own. Once another window locks or unlocks,
+  // the last message here is out of date and would contradict the state shown above.
+  if (!busy) {
+    messageMode ??= mode;
+    if (messageMode !== mode) say("", mode);
+  }
   identitySummary.hidden = !identity;
   if (identity) {
     const user = identity.publicKey.primaryUser;
@@ -80,6 +108,7 @@ async function render(): Promise<void> {
     identityFingerprint.textContent = formatFingerprint(identity.publicKey.fingerprint);
   }
   unlockForm.hidden = mode !== "locked";
+  if (mode !== "locked") clearPassphraseProblem(passphraseInput);
   lockButton.hidden = mode !== "unlocked";
   keyManagerButton.textContent = mode === "setup" ? "Set up in key manager" : "Open key manager";
   if (mode === "locked" && !busy) passphraseInput.focus();
@@ -93,4 +122,5 @@ function element<T extends HTMLElement>(id: string): T {
   return found as T;
 }
 
+explainPassphraseProblems();
 void render();

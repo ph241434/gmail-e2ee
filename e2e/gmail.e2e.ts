@@ -11,7 +11,7 @@ import {
   PASSPHRASE,
   test,
   viewerFrame,
-  type User
+  type User, writeMessage
 } from "./fixtures";
 
 const PAVEL = "pavel@example.test";
@@ -38,7 +38,7 @@ test("a message written in the compose frame reaches the page only as ciphertext
   await expect(frame.locator("#compose-recipients")).toHaveValue(BOB);
   await expect(frame.locator("#compose-status")).toHaveText(`Signing as ${PAVEL}.`);
   await expect(mail.locator("#body")).toBeHidden();
-  await frame.locator("#compose-text").fill(SECRET);
+  await writeMessage(frame, SECRET);
   await frame.locator("#compose-encrypt").click();
 
   await expect(mail.locator("#body")).toBeVisible();
@@ -53,7 +53,7 @@ test("a message written in the compose frame reaches the page only as ciphertext
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   // Wait for the extension page to load in the frame; until then it is still a blank same-origin document.
   await expect(composeFrame(mail).locator("#compose-text")).toBeVisible();
-  await composeFrame(mail).locator("#compose-text").fill(SECRET);
+  await writeMessage(composeFrame(mail), SECRET);
   expect(await mail.evaluate(() => document.querySelector<HTMLIFrameElement>('[data-gmail-e2ee="compose"] iframe')!.contentDocument)).toBeNull();
   expect(await everythingThePageSaw(mail)).not.toContain(SECRET);
 });
@@ -114,7 +114,7 @@ test("a message is refused when a recipient is unknown or unverified", async ({ 
   await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
   const frame = composeFrame(mail);
   await expect(frame.locator("#compose-recipients")).toHaveValue(`nobody@example.test, ${BOB}`);
-  await frame.locator("#compose-text").fill(SECRET);
+  await writeMessage(frame, SECRET);
   await frame.locator("#compose-encrypt").click();
   await expect(frame.locator("#compose-problems")).toContainText(`${BOB}: key not verified yet`);
   await expect(frame.locator("#compose-problems")).toContainText("nobody@example.test: no saved contact");

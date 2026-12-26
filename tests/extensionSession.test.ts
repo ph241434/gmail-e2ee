@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, test } from "vitest";
-import { SESSION_KEY } from "../extension/constants";
+import { LOCK_MARK_KEY, SESSION_KEY } from "../extension/constants";
 import {
+  announceContactsChanged,
+  beginUnlock,
   clearUnlockedIdentity,
+  describeSessionChange,
   loadUnlockedIdentity,
+  readUnlockedFingerprint,
+  publishUnlockedIdentity,
   saveUnlockedIdentity,
   type SessionArea
 } from "../extension/session";
 import { createIdentityVault, rotateIdentityVault } from "../src/pgp/identityVault";
 import { decryptMessage, encryptMessage } from "../src/pgp/message";
+import { LockedMeanwhileError } from "../src/ui/sessionBridge";
 
 const PASSPHRASE = "extension session passphrase";
 
@@ -54,14 +60,94 @@ describe("extension session storage", () => {
     const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
     await saveUnlockedIdentity(identity, area);
     await clearUnlockedIdentity(area);
-    expect(area.data).toEqual({});
+    // All that is left is a random mark, which tells an unlock still in progress about the lock.
+    expect(area.data).toEqual({ [LOCK_MARK_KEY]: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     await expect(loadUnlockedIdentity(area)).resolves.toBeUndefined();
+  });
+
+  test("tells whose identity is unlocked without loading a key, and locks when the time is up", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    await expect(readUnlockedFingerprint(area)).resolves.toBeUndefined();
+    await saveUnlockedIdentity(identity, area);
+    await expect(readUnlockedFingerprint(area)).resolves.toBe(identity.publicKey.fingerprint);
+
+    (area.data[SESSION_KEY] as { unlockedAt: number }).unlockedAt = 0;
+    await expect(readUnlockedFingerprint(area)).resolves.toBeUndefined();
+    expect(SESSION_KEY in area.data).toBe(false);
+  });
+
+  test("an unlock is shared only if nobody locked since it began, even if someone unlocked in between", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    const current = async () => undefined;
+    const slow = await beginUnlock(area);
+    await publishUnlockedIdentity(identity, await beginUnlock(area), current, area);
+    // Two unlocks may overlap; only a lock makes the slower one out of date.
+    await publishUnlockedIdentity(identity, slow, current, area);
+    expect(await loadUnlockedIdentity(area)).toBeDefined();
+
+    await clearUnlockedIdentity(area);
+    await expect(publishUnlockedIdentity(identity, slow, current, area)).rejects.toBeInstanceOf(LockedMeanwhileError);
+    expect(await loadUnlockedIdentity(area)).toBeUndefined();
+
+    const refused = async () => { throw new Error("replaced"); };
+    await expect(publishUnlockedIdentity(identity, await beginUnlock(area), refused, area)).rejects.toThrow("replaced");
+    expect(await loadUnlockedIdentity(area)).toBeUndefined();
+    await publishUnlockedIdentity(identity, await beginUnlock(area), current, area);
+    expect(await loadUnlockedIdentity(area)).toBeDefined();
+  });
+
+  test("a lock does not wait for a turn, and wins against an unlock that is being saved", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    // Everything is asked for before the first answer, so a page that goes away has locked all the same.
+    const asked: string[] = [];
+    const watched: SessionArea = {
+      ...area,
+      set: (items) => { asked.push(...Object.keys(items)); return area.set(items); },
+      remove: (key) => { asked.push(key); return area.remove(key); }
+    };
+    await saveUnlockedIdentity(identity, area);
+    const locking = clearUnlockedIdentity(watched);
+    expect(asked).toEqual([LOCK_MARK_KEY, SESSION_KEY]);
+    await locking;
+
+    // The lock lands after the unlock has checked for one, just before it saves.
+    const attempt = await beginUnlock(area);
+    const lateLock: SessionArea = {
+      ...area,
+      set: async (items) => {
+        await clearUnlockedIdentity(area);
+        await area.set(items);
+      }
+    };
+    await expect(publishUnlockedIdentity(identity, attempt, async () => undefined, lateLock)).rejects.toBeInstanceOf(LockedMeanwhileError);
+    expect(await loadUnlockedIdentity(area)).toBeUndefined();
+  });
+
+  test("a change to the session is told apart as a lock, another identity, or the same one again", async () => {
+    const [first, second] = await Promise.all(["a@example.test", "b@example.test"].map((email) =>
+      createIdentityVault({ name: "Pavel", email }, PASSPHRASE)));
+    const stored = async (identity: typeof first.identity) => {
+      await saveUnlockedIdentity(identity, area);
+      return structuredClone(area.data[SESSION_KEY]);
+    };
+    const [one, again, two] = [await stored(first.identity), await stored(first.identity), await stored(second.identity)];
+    const fingerprint = second.identity.publicKey.fingerprint;
+    expect(describeSessionChange({ oldValue: one })).toEqual({ locked: true });
+    expect(describeSessionChange({ oldValue: one, newValue: "unreadable" })).toEqual({ locked: true });
+    expect(describeSessionChange({ oldValue: one, newValue: again })).toMatchObject({ locked: false, sameKeys: true });
+    expect(describeSessionChange({ oldValue: one, newValue: two })).toEqual({ locked: false, fingerprint, sameKeys: false });
+    expect(describeSessionChange({ newValue: two })).toEqual({ locked: false, fingerprint, sameKeys: false });
+  });
+
+  test("announcing a contact change reveals nothing about the contact", async () => {
+    await announceContactsChanged(area);
+    expect(Object.values(area.data)).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/)]);
   });
 
   test.each([
     ["an unexpected shape", { version: 2, keys: ["AAAA"], unlockedAt: 0 }],
-    ["no keys", { version: 1, keys: [], unlockedAt: 0 }],
-    ["garbage key data", { version: 1, keys: ["AAAA"], unlockedAt: 0 }],
+    ["no keys", { version: 1, fingerprint: "", keys: [], unlockedAt: Date.now() }],
+    ["garbage key data", { version: 1, fingerprint: "", keys: ["AAAA"], unlockedAt: Date.now() }],
     ["a string", "unlocked"]
   ])("treats %s as locked and removes it", async (_label, value) => {
     area.data[SESSION_KEY] = value;

@@ -27,6 +27,8 @@ function extensionAvailable(): boolean {
     return false;
   }
 }
+/** A hostile email could hold thousands of blocks. Past this many readers, ciphertext is left as it is. */
+const MAX_VIEWERS = 50;
 const MIN_FRAME_HEIGHT = 60;
 const MAX_FRAME_HEIGHT = 4_000;
 const ACCENT = "#176b87";
@@ -34,14 +36,32 @@ const ACCENT = "#176b87";
 /** A compose panel shorter than this scrolls inside itself rather than shrinking further. */
 const MIN_COMPOSE_FRAME_HEIGHT = 140;
 
+/** How long a panel has to start. It normally takes well under a second, but an email can open many readers at once. */
+const COMPOSE_START_TIMEOUT_MS = 10_000;
+const VIEWER_START_TIMEOUT_MS = 30_000;
+
+/** Why a frame was given up: something on the page took it away, or its script never ran. */
+type FrameLoss = "blocked" | "not-started";
+
 interface MountedFrame {
   iframe: HTMLIFrameElement;
   /** What to send once the frame says it is ready. */
   input: PageToFrameMessage;
   /** The frame's content height, as it last reported it. */
   contentHeight: number;
-  /** Compose frames only: the Gmail editor being replaced, and how to close the frame. */
-  compose?: { box: HTMLElement; close: () => void };
+  /** The element on the page that the frame stands in for, hidden or folded away behind it. */
+  host: HTMLElement;
+  watch: FrameWatch;
+  /** Compose frames only: the Gmail editor being replaced, and how to put encrypted text in it. */
+  compose?: { close: () => void; insert: (armored: string) => boolean };
+}
+
+interface FrameWatch {
+  /** The frame's script is running, so it no longer has to be given up on. */
+  started: () => void;
+  /** Gives the frame up. Does nothing once the watch has ended. */
+  lose: (reason: FrameLoss) => void;
+  stop: () => void;
 }
 
 const frames = new Map<string, MountedFrame>();
@@ -53,6 +73,32 @@ function createFrame(page: "viewer.html" | "compose.html", frameId: string, titl
   iframe.setAttribute(MARKER_ATTRIBUTE, "frame");
   iframe.style.cssText = `display:block;width:100%;height:${MIN_FRAME_HEIGHT}px;border:0;color-scheme:light;`;
   return iframe;
+}
+
+/**
+ * Calls `onLost` once if something else on the page takes the frame away, or if it never
+ * starts. Other extensions blank or remove foreign frames in tabs they control. Such a frame
+ * is given up, not reopened: keeping others out of the tab is their decision.
+ */
+function watchFrame(iframe: HTMLIFrameElement, startTimeout: number, onLost: (reason: FrameLoss) => void): FrameWatch {
+  const source = iframe.src;
+  const observer = new MutationObserver(() => {
+    if (iframe.hasAttribute("srcdoc") || iframe.src !== source) lose("blocked");
+  });
+  observer.observe(iframe, { attributes: true, attributeFilter: ["src", "srcdoc"] });
+  const timer = window.setTimeout(() => lose("not-started"), startTimeout);
+  let watching = true;
+  const stop = () => {
+    watching = false;
+    window.clearTimeout(timer);
+    observer.disconnect();
+  };
+  const lose = (reason: FrameLoss) => {
+    if (!watching) return;
+    stop();
+    onLost(reason);
+  };
+  return { started: () => window.clearTimeout(timer), lose, stop };
 }
 
 function createWrapper(kind: string): HTMLDivElement {
@@ -90,21 +136,61 @@ function createButton(label: string): HTMLButtonElement {
   return button;
 }
 
+const BLOCKED_BY = "probably by another extension, such as an AI assistant that controls this tab.";
+const NOT_ENCRYPTED = "Text you type below is not encrypted.";
+/** Shown next to the Encrypt button, to explain why Gmail's own editor is back. */
+const COMPOSE_LOST: Record<FrameLoss, string> = {
+  "blocked": `The encrypted panel was blocked, ${BLOCKED_BY} Anything typed in the panel is gone. ${NOT_ENCRYPTED}`,
+  "not-started": `The encrypted panel did not open. Reload this page and try again. ${NOT_ENCRYPTED}`
+};
+/** Shown where the decrypted message would have been. */
+const VIEWER_LOST: Record<FrameLoss, string> = {
+  "blocked": `This encrypted message cannot be shown here. Its panel was blocked, ${BLOCKED_BY} To read it, reload this page once nothing else controls the tab.`,
+  "not-started": "The panel for this encrypted message did not open. Reload this page to try again."
+};
+
+function createLostNotice(message: string, role: "alert" | "status"): HTMLDivElement {
+  const notice = document.createElement("div");
+  notice.setAttribute(MARKER_ATTRIBUTE, "blocked-notice");
+  notice.setAttribute("role", role);
+  notice.textContent = message;
+  notice.style.cssText = "margin:6px 0 0;padding:8px 10px;border:1px solid #c9d5de;border-left:4px solid #903a20;border-radius:6px;background:#fff;color:#903a20;font:600 12px/1.4 system-ui,sans-serif;";
+  return notice;
+}
+
 /**
  * How far below the frame's top edge is actually visible: the nearest bottom edge among
- * the window and every ancestor that clips its content. Gmail's compose window has a
- * fixed height and clips the message area, so a panel taller than that space would hide
- * its own buttons.
+ * the window and every ancestor that clips its content, less any bar that covers the end
+ * of that. Gmail's compose window has a fixed height and clips the message area, so a panel
+ * taller than that space would hide its own buttons.
  */
 function visibleSpaceBelow(iframe: HTMLIFrameElement, wrapper: HTMLElement): number {
-  const top = iframe.getBoundingClientRect().top;
+  const { top, left, width } = iframe.getBoundingClientRect();
   let bottom = window.innerHeight;
+  let scroller: HTMLElement | undefined;
   // Start above our own wrapper: it clips too (for its rounded corners), but it is sized
   // by the frame, so counting it would always cut the frame a few pixels short.
   for (let node = wrapper.parentElement; node && node !== document.body; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY !== "visible") bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY !== "visible") bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
+    if (!scroller && isScroller(overflowY)) scroller = node;
+  }
+  // Gmail pins its formatting and Send bar to the bottom of the compose window. With CC and
+  // BCC open, the message area runs on underneath it. Menus and dialogs also lie on top, but
+  // only for a moment, and outside the part of the page that scrolls with the message.
+  if (scroller) {
+    for (const element of document.elementsFromPoint(left + width / 2, bottom - 1)) {
+      for (let node: Element | null = element; node && scroller.contains(node) && !node.contains(wrapper); node = node.parentElement) {
+        if (!["fixed", "sticky"].includes(getComputedStyle(node).position)) continue;
+        bottom = Math.min(bottom, Math.max(top, node.getBoundingClientRect().top));
+      }
+    }
   }
   return bottom - top;
+}
+
+function isScroller(overflowY: string): boolean {
+  return overflowY === "auto" || overflowY === "scroll";
 }
 
 /** The wrapper's own border and margin below the frame, which must fit in the visible space too. */
@@ -145,6 +231,15 @@ function mountViewer(block: ArmoredBlock): void {
   const frameId = newFrameId();
   const wrapper = createWrapper("viewer");
   const iframe = createFrame("viewer.html", frameId, "Decrypted message (Gmail E2EE)");
+  const watch = watchFrame(iframe, VIEWER_START_TIMEOUT_MS, (reason) => {
+    frames.delete(frameId);
+    iframe.remove();
+    const notice = createLostNotice(VIEWER_LOST[reason], "status");
+    notice.style.margin = "6px 8px";
+    // The button that shows the encrypted text stays, below the notice.
+    wrapper.prepend(notice);
+    if (!wrapper.isConnected) block.element.insertAdjacentElement("afterend", wrapper);
+  });
   wrapper.append(iframe);
   if (block.standalone) {
     // The element holds only ciphertext, so it can be folded away behind a toggle.
@@ -158,10 +253,15 @@ function mountViewer(block: ArmoredBlock): void {
     });
     wrapper.append(toggle);
   }
-  block.element.insertAdjacentElement("afterend", wrapper);
+  // One element can hold several messages; their readers follow it in the same order.
+  let previous: Element = block.element;
+  while (previous.nextElementSibling?.getAttribute(MARKER_ATTRIBUTE) === "viewer") previous = previous.nextElementSibling;
+  previous.insertAdjacentElement("afterend", wrapper);
   frames.set(frameId, {
     iframe,
     contentHeight: MIN_FRAME_HEIGHT,
+    host: block.element,
+    watch,
     input: { type: "gmail-e2ee:show", frameId, armored: block.armored, claimedSender: findSenderEmail(block.element) }
   });
 }
@@ -192,10 +292,13 @@ function mountComposeToolbar(box: HTMLElement): void {
  * which would save it to Google as a draft.
  */
 function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
-  if ([...frames.values()].some((frame) => frame.compose?.box === box)) return;
+  if ([...frames.values()].some((frame) => frame.host === box)) return;
+  toolbar.querySelector(`[${MARKER_ATTRIBUTE}="blocked-notice"]`)?.remove();
   const frameId = newFrameId();
   const wrapper = createWrapper("compose");
   const iframe = createFrame("compose.html", frameId, "Write an encrypted message (Gmail E2EE)");
+  // Lets the frame's own "Copy encrypted text" button work if Gmail refuses the text.
+  iframe.allow = "clipboard-write";
   wrapper.append(iframe);
   const previousDisplay = box.style.display;
   box.style.display = "none";
@@ -206,21 +309,53 @@ function openComposeFrame(box: HTMLElement, toolbar: HTMLElement): void {
     const frame = frames.get(frameId);
     if (frame) applyFrameHeight(frame);
   });
-  for (let node = wrapper.parentElement; node && node !== document.body; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY !== "visible") observer.observe(node);
+  for (let child: HTMLElement = wrapper, node = wrapper.parentElement; node && node !== document.body; child = node, node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY !== "visible") observer.observe(node);
+    // Opening the CC or BCC row pushes the panel down inside the part that scrolls.
+    if (isScroller(overflowY) && child !== wrapper) observer.observe(child);
   }
+  // Gmail's editor is hidden behind this panel, so it has to come back if the panel is lost.
+  const watch = watchFrame(iframe, COMPOSE_START_TIMEOUT_MS, (reason) => {
+    // Someone may still be typing. Their next keys must not land in Gmail's editor, which
+    // saves drafts to Google, or act on the mailbox behind it, so the notice takes the
+    // focus, unless the user has already moved on to another field.
+    const focused = document.activeElement;
+    const takeFocus = !focused || focused === document.body || focused === iframe;
+    close();
+    const notice = createLostNotice(COMPOSE_LOST[reason], "alert");
+    toolbar.append(notice);
+    if (!takeFocus) return;
+    notice.tabIndex = -1;
+    notice.focus();
+  });
   const close = () => {
+    watch.stop();
     observer.disconnect();
     frames.delete(frameId);
     wrapper.remove();
     box.style.display = previousDisplay;
     toolbar.style.display = "";
   };
+  // The editor must be visible to accept text, so the two swap places while trying. The
+  // panel is hidden, not removed: removing it would discard the message.
+  const insert = (armored: string) => {
+    box.style.display = previousDisplay;
+    wrapper.style.display = "none";
+    const inserted = insertArmoredText(box, armored);
+    if (!inserted) {
+      box.style.display = "none";
+      wrapper.style.display = "";
+    }
+    return inserted;
+  };
   frames.set(frameId, {
     iframe,
     contentHeight: MIN_FRAME_HEIGHT,
+    host: box,
+    watch,
     input: { type: "gmail-e2ee:compose", frameId, recipients: readRecipients(box) },
-    compose: { box, close }
+    compose: { close, insert }
   });
 }
 
@@ -236,6 +371,7 @@ window.addEventListener("message", (event) => {
   if (!message || !frame || event.source !== frame.iframe.contentWindow) return;
   switch (message.type) {
     case "gmail-e2ee:ready":
+      frame.watch.started();
       frame.iframe.contentWindow?.postMessage(frame.input, EXTENSION_ORIGIN);
       break;
     case "gmail-e2ee:resize":
@@ -247,11 +383,11 @@ window.addEventListener("message", (event) => {
       break;
     case "gmail-e2ee:encrypted":
       if (!frame.compose) break;
-      frame.compose.close();
-      if (!insertArmoredText(frame.compose.box, message.armored)) {
-        // The page refused the text. Leave it for the user to copy rather than lose it.
-        void navigator.clipboard.writeText(message.armored).catch(() => undefined);
-        window.alert("Gmail E2EE could not place the encrypted text in the message. It was copied to the clipboard; paste it into the message body.");
+      // The frame still holds the message, so it is removed only once the text is in place.
+      if (frame.compose.insert(message.armored)) frame.compose.close();
+      else {
+        const failed: PageToFrameMessage = { type: "gmail-e2ee:insert-failed", frameId: message.frameId, attempt: message.attempt };
+        frame.iframe.contentWindow?.postMessage(failed, EXTENSION_ORIGIN);
       }
       break;
   }
@@ -259,9 +395,19 @@ window.addEventListener("message", (event) => {
 
 function scan(): void {
   for (const [frameId, frame] of frames) {
-    if (!frame.iframe.isConnected) frames.delete(frameId);
+    if (frame.iframe.isConnected) continue;
+    // If what it stood in for is still there, only the panel was removed, not the whole email.
+    if (frame.host.isConnected) frame.watch.lose("blocked");
+    else {
+      frame.watch.stop();
+      frames.delete(frameId);
+    }
   }
-  for (const block of findArmoredBlocks(document.body)) mountViewer(block);
+  // Readers that were blocked count too, or an email full of messages would keep opening more.
+  const viewers = document.querySelectorAll(`[${MARKER_ATTRIBUTE}="viewer"]`).length;
+  if (viewers < MAX_VIEWERS) {
+    for (const block of findArmoredBlocks(document.body, MAX_VIEWERS - viewers)) mountViewer(block);
+  }
   for (const box of findComposeBoxes(document)) {
     if (!box.hasAttribute(MARKER_ATTRIBUTE)) mountComposeToolbar(box);
   }

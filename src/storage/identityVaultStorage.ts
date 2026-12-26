@@ -13,22 +13,68 @@ export class IdentityVaultStorageError extends Error {
   }
 }
 
+export class IdentityVaultConflictError extends IdentityVaultStorageError {
+  constructor() {
+    super("The saved identity changed in another window, so nothing was replaced. Check it, then try again.");
+    this.name = "IdentityVaultConflictError";
+  }
+}
+
+/**
+ * Saves a vault in place of `replaces`, the vault this window last loaded or saved
+ * (undefined for none). If another window has changed it since, nothing is written:
+ * overwriting an identity nobody meant to replace would lose its mail for good.
+ */
 export async function saveIdentityVault(
   vault: IdentityVault,
+  replaces: unknown | undefined,
   indexedDb: IDBFactory = indexedDB
 ): Promise<void> {
-  const database = await openDatabase(indexedDb);
+  await changeVault(replaces, (store) => store.put(vault, DEFAULT_VAULT_KEY), "Unable to save the identity vault.", indexedDb);
+}
 
+async function changeVault(
+  expected: unknown | undefined,
+  change: (store: IDBObjectStore) => IDBRequest,
+  failure: string,
+  indexedDb: IDBFactory
+): Promise<void> {
+  const database = await openDatabase(indexedDb);
+  let conflict = false;
   try {
-    const transaction = database.transaction(VAULT_STORE_NAME, "readwrite");
-    const completed = waitForTransaction(transaction);
-    transaction.objectStore(VAULT_STORE_NAME).put(vault, DEFAULT_VAULT_KEY);
-    await completed;
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(VAULT_STORE_NAME, "readwrite");
+      const store = transaction.objectStore(VAULT_STORE_NAME);
+      const current = store.get(DEFAULT_VAULT_KEY);
+      // Compared and written in one transaction, so no other window can get in between.
+      current.onsuccess = () => {
+        if (isSameVault(current.result, expected)) change(store);
+        else {
+          conflict = true;
+          transaction.abort();
+        }
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
   } catch {
-    throw new IdentityVaultStorageError("Unable to save the identity vault.");
+    throw conflict ? new IdentityVaultConflictError() : new IdentityVaultStorageError(failure);
   } finally {
     database.close();
   }
+}
+
+/** True when both are the same sealed vault, or both are absent. */
+export function isSameVault(left: unknown, right: unknown): boolean {
+  return vaultMark(left) === vaultMark(right);
+}
+
+/** Identifies one sealed vault. Salt and IV are random, so every sealing has its own mark. */
+function vaultMark(vault: unknown): string | undefined {
+  if (vault === undefined) return undefined;
+  const { fingerprint, iv, encryptedPrivateKey } = (vault ?? {}) as Partial<IdentityVault>;
+  return JSON.stringify([fingerprint, iv, encryptedPrivateKey]);
 }
 
 export async function loadIdentityVault(
@@ -50,21 +96,12 @@ export async function loadIdentityVault(
   }
 }
 
+/** Deletes `expected`, the vault this window last loaded or saved, unless another window changed it since. */
 export async function deleteIdentityVault(
+  expected: unknown | undefined,
   indexedDb: IDBFactory = indexedDB
 ): Promise<void> {
-  const database = await openDatabase(indexedDb);
-
-  try {
-    const transaction = database.transaction(VAULT_STORE_NAME, "readwrite");
-    const completed = waitForTransaction(transaction);
-    transaction.objectStore(VAULT_STORE_NAME).delete(DEFAULT_VAULT_KEY);
-    await completed;
-  } catch {
-    throw new IdentityVaultStorageError("Unable to delete the identity vault.");
-  } finally {
-    database.close();
-  }
+  await changeVault(expected, (store) => store.delete(DEFAULT_VAULT_KEY), "Unable to delete the identity vault.", indexedDb);
 }
 
 async function openDatabase(indexedDb: IDBFactory): Promise<IDBDatabase> {
