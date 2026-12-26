@@ -212,8 +212,12 @@ async function expectButtonsClearOfBar(page: Page): Promise<void> {
   const frame = composeFrame(page);
   await expect.poll(async () => (await iframeBox(page, "compose")).bottom).toBeLessThanOrEqual(await barTop(page));
   for (const id of ["#compose-encrypt", "#compose-cancel"]) {
+    // The panel lays out its content a moment after Gmail's page has resized it.
+    await expect.poll(async () => {
+      const button = (await frame.locator(id).boundingBox())!;
+      return button.y + button.height;
+    }).toBeLessThanOrEqual(await barTop(page));
     const box = (await frame.locator(id).boundingBox())!;
-    expect(box.y + box.height).toBeLessThanOrEqual(await barTop(page));
     expect(box.y).toBeGreaterThanOrEqual((await iframeBox(page, "compose")).bottom - (await iframeBox(page, "compose")).height);
   }
   expect(await page.locator(".compose").evaluate((compose) => compose.scrollTop)).toBe(0);
