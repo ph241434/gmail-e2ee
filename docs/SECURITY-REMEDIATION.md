@@ -197,8 +197,10 @@ Added on 26 December 2026. Until then a backup held only the vault, so losing th
 | --- | --- |
 | The contact is not here | Added with its verification and history, after the user is shown its name |
 | The contact is here, by ID, address or key | Kept as it is. The page names it if the backup differs |
+| The backup has a copy of the same key in which the owner cancelled a subkey, or shortened its lifetime | The saved key is updated from that copy, after asking. The verification stays, because the fingerprint is the same |
 | The key is revoked, here or in the backup | Revoked, for current and replaced keys, even if the contact was deleted here |
 | The owner withdrew the address from the key, in either copy | Trust for that address ends |
+| The owner cancelled a subkey or withdrew an address, and the contact was deleted here since | Remembered, and applied to the contact the backup brings back |
 | Verification was withdrawn here | Stays withdrawn |
 | The backup shows the same contact later than its verification here, with that key no longer verified | The verification here is withdrawn |
 | The key was replaced here, and the backup has it as verified for another contact | Added without verification |
@@ -207,11 +209,15 @@ Added on 26 December 2026. Until then a backup held only the vault, so losing th
 | Wrong passphrase, or a changed file | Refused. Nothing is saved |
 | A version 1 backup | The vault is restored, and contacts are left alone |
 
+**What is remembered after a deletion.** For a key with a cancelled subkey or a withdrawn address, the key without its names and addresses, and a hash of each withdrawn address. Someone who already suspects an address could confirm it from the hash. Nothing is kept for other keys, apart from the fingerprint of a fully revoked one. These records are part of a backup, and also apply when an older copy of the key is saved by hand. A shortened lifetime is not remembered this way. The contact database is version 4 because of this.
+
+**Checked before success.** A finished backup is opened with the passphrase and read as in a restore. If anything would be lost, no file is offered.
+
 **Why contacts here win.** Taking whichever version is newer would rest on the clocks of two computers, and could replace a key without the user comparing it. The one use of dates above can only take trust away.
 
-**Limits.** A verification withdrawn by deleting the contact leaves no trace here, so a restore can bring it back. The page therefore names every contact that will be trusted (at most ten, then a count) and asks first. An older backup of the user's own cannot be told from the latest one, except by the date shown. The record of verified messages is not included, so after a lost profile, mail signed only with a replaced key is refused, as described under [Policy for replaced keys](#policy-for-replaced-keys). Mail signed with an expired key is shown with a caution. Builds from before this change cannot open version 2 files. The size limit is now 50 million characters.
+**Limits.** A verification withdrawn by deleting the contact leaves no trace here, so a restore can bring it back. The page therefore names every contact that will be trusted (at most ten, then a count) and asks first. An older backup of the user's own cannot be told from the latest one, except by the date shown. The record of verified messages is not included, so after a lost profile, mail signed only with a replaced key is refused, as described under [Policy for replaced keys](#policy-for-replaced-keys). Mail signed with an expired key is shown with a caution. What owners cancelled before this version, in contacts already deleted then, is not known. Builds from before this change cannot open version 2 files. The size limit is now 50 million characters.
 
-**The tests.** Unit tests are in `tests/contactBackup.test.ts` and `tests/identityBackup.test.ts`, and browser tests in `e2e/contactBackup.e2e.ts`. The version 1 file they restore was made by the earlier code, with a disposable identity. 15 safeguards were taken out one at a time. Two were missed at first; with a test added for each, all 15 made a test fail. This feature has not been tried by hand or independently reviewed.
+**The tests.** Unit tests are in `tests/contactBackup.test.ts` and `tests/identityBackup.test.ts`, and browser tests in `e2e/contactBackup.e2e.ts`. The version 1 file they restore was made by the earlier code, with a disposable identity. 15 safeguards of the first version were taken out one at a time, and later 24 of those added since. Two and three were missed at first; each now has a test that fails without it. This feature has not been tried by hand.
 
 ## Validation
 
@@ -315,7 +321,7 @@ The screenshots do not show the old passphrase being refused after the change, o
 
 1. **A stolen key that was used before it was replaced.** A message forged at that time was accepted then, is on record, and still opens as an earlier message. Importing the owner's revocation ends that.
 2. **GnuPG import is unreliable.** GnuPG 2.4.8 with libgcrypt 1.12.0, seen on Linux, sometimes rejects private keys exported by this app. The test skips itself there. It passes with the 2.4.7 used for this report.
-3. **Downgrading.** The contact database is now version 3, and older builds cannot open it. Once this build has run, do not go back to an older one.
+3. **Downgrading.** The contact database is now version 4, and older builds cannot open it. Once this build has run, do not go back to an older one.
 4. **Rotation publishes no revocation** for the user's own old key, so contacts learn of it only by hand.
 5. **Contacts, recorded revocations and the record of verified messages are stored in the browser without encryption or tamper protection.** Backups protect the first two, and do not hold the third.
 6. **Keys are bytes in JavaScript memory while unlocked.** Code running on the extension's origin could copy them.

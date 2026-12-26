@@ -24,7 +24,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 223 unit tests, plus 87 browser tests that load the built extension into Chromium
+- 272 unit tests, plus 100 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -101,7 +101,8 @@ Everything is under **Backup and import** (`src/pgp/identityBackup.ts`):
 
 - **Download backup** asks for the vault passphrase and saves one JSON file. It holds the vault with its retired keys, and your contacts with their verification, key history and every recorded revocation. All of it is sealed together with AES-256-GCM under a key derived from the vault passphrase, so the file shows no name, address or key, and a change to it is noticed. It opens only with the passphrase the vault has at that moment, and is as strong as that passphrase. Changing the vault passphrase later does not change files you already have.
 - **Restore backup** opens the file with its passphrase first and saves it only if that succeeds, so a damaged file or wrong passphrase can never replace a working vault. If the backup adds contacts or ends trust in one, it first names them, and which will be trusted as verified. **Cancel** there restores nothing.
-- **Contacts already in this browser win.** A backup adds contacts that are missing here. One that is already here, by address, key or origin, stays as it is, and the page names it if the backup differs. A backup can take trust away but never give it back: a revocation counts whichever side knows of it, and so does a verification that the backup shows was withdrawn after the key was verified here.
+- **Contacts already in this browser win.** A backup adds contacts that are missing here. One that is already here, by address, key or origin, stays as it is, and the page names it if the backup differs. The one exception is a key whose owner has cancelled part of it, such as a subkey or an address: that is taken over from the backup, after asking. A backup can take trust away but never give it back: a revocation counts whichever side knows of it, and so does a verification that the backup shows was withdrawn after the key was verified here.
+- **Every backup is checked.** Before it is offered for download, the file is opened and read as in a restore.
 - **Older backups** (version 1) hold only the vault. They still restore, and leave the contacts here unchanged. Versions of this app from before contacts were included cannot open the new files.
 - **Export private key** writes the current key as a standard armored private key protected by a passphrase you choose, for `gpg --import` or another OpenPGP app. Retired keys are not included. The export avoids salt and IV values that look like text, which GnuPG 2.4.8 was seen to mishandle after a batch import. This removes one cause of failure; see the known issue under Interoperability for another.
 - **Import key** takes an existing armored private key, for example from `gpg --export-secret-keys --armor`, unlocks it with its own passphrase if it has one, and seals it in a new vault. Only version 4 keys with valid signing and encryption keys are accepted.
@@ -118,7 +119,7 @@ Contacts live in the separate `gmail-e2ee-openpgp-contacts` database. Each conta
 - Private keys are rejected on import. So are revoked or expired keys, and keys without valid encryption and signing capability, when they would become a contact's key.
 - New contacts start unverified. Compare the fingerprint through a separate trusted channel, then tick the checkbox.
 - Re-importing the same primary key keeps its trust and merges in what is new, so added user IDs or subkeys are not lost.
-- Importing a copy that its owner has revoked marks the contact **Key revoked**. The key is no longer encrypted to and no longer vouches for any message, and an older copy cannot undo that. This holds wherever the same key turns up, even after the contact is deleted.
+- Importing a copy that its owner has revoked marks the contact **Key revoked**. The key is no longer encrypted to and no longer vouches for any message, and an older copy cannot undo that. This holds wherever the same key turns up, even after the contact is deleted. Cancelled subkeys and withdrawn addresses are remembered after a deletion too, without the contact's name or address: the key's own packets and a hash of the address are kept.
 - If the owner withdraws only one address from a key, trust ends for that address alone.
 - A contact whose key has expired stays in the list and can be given a new key or deleted. Until it is replaced, the old key still vouches for mail it signed while it was valid. A message that this browser has no record of from before the key expired is shown with a caution, because its date proves nothing.
 - A damaged record is set apart and used for nothing. The key manager offers to delete it.
@@ -203,7 +204,7 @@ This does not hide sender and recipient addresses, timestamps, message size, rou
 - Fingerprint verification depends on a separate trusted channel; importing a key proves nothing about who owns it.
 - Contacts, trust records, history and the list of verified messages are stored unencrypted and are not signed or tamper-proof against code running in this origin.
 - There is no passphrase recovery and no automatic sync between devices. A backup file or exported key must be moved by hand, and each is only as strong as its passphrase. Replacing or deleting the vault without a backup makes every message encrypted to it unreadable. Rotating the key does not.
-- A backup shows trust as it was when it was made. If you deleted a contact since, nothing here remembers why, so restoring can bring it back as verified. The page names such contacts before anything is saved. An owner's revocation is remembered and still counts.
+- A backup shows trust as it was when it was made. If you deleted a contact since, nothing here remembers why, so restoring can bring it back as verified. The page names such contacts before anything is saved. What the owner cancelled is remembered and still counts: the key, a subkey or an address.
 - Nothing can show that a backup file is the latest one. Someone who can swap your file for an older one of yours can hide later changes.
 - The record of messages verified before a key was replaced shows only that this browser saw them in time. If someone was already using a stolen key back then, their message is on record too. Import the owner's revocation to end that.
 - Rotation does not publish a revocation for the old key, and contacts learn about the new key only when you send it to them.
@@ -260,6 +261,7 @@ src/
   contacts/
     contact.ts                  contact model, validation, key/email binding
     contactBackup.ts            contacts in a backup, and the rules for restoring them
+    withdrawals.ts              what is remembered of a deleted contact's key
     recipients.ts               address parsing and recipient lookup
     signers.ts                  which keys may vouch for a message
   crypto/encoding.ts            Base64 and text helpers

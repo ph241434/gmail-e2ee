@@ -11,6 +11,10 @@ export function bytesToBase64(data: BufferSource): string {
   return btoa(binary);
 }
 
+export function bytesToHex(data: BufferSource): string {
+  return Array.from(toUint8Array(data), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function base64ToArrayBuffer(value: string): ArrayBuffer {
   if (!isValidBase64(value)) {
     throw new Error("Value is not valid Base64.");

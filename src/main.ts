@@ -416,8 +416,8 @@ restoreBackupForm.addEventListener("submit", async (event) => {
         const backup = await readContactBackup(restored.contacts);
         unreadable = backup.unreadable;
         contacts = await contactController.backups.prepareRestore(backup);
-        const { added, withdrawn } = contacts.plan;
-        if ((added.length || withdrawn.length) &&
+        const { added, withdrawn, updated } = contacts.plan;
+        if ((added.length || withdrawn.length || updated.length) &&
             !await confirmAction("Restore contacts too?", describeContactRestore(contacts.plan, restored.exportedAt!), "Restore")) {
           releaseIdentity(restored.identity);
           setStatus("Nothing was restored.");
@@ -801,22 +801,26 @@ function nameContacts(contacts: Contact[]): string {
 }
 
 /** What the user agrees to. Every contact that will be trusted because of the backup is counted here. */
-function describeContactRestore({ added, withdrawn, different }: ContactRestorePlan, exportedAt: string): string {
+function describeContactRestore({ added, withdrawn, updated, different }: ContactRestorePlan, exportedAt: string): string {
   const verified = added.filter((contact) => contact.key.status === "verified");
-  const others = added.filter((contact) => contact.key.status !== "verified");
+  const cancelled = added.filter((contact) => contact.key.status === "revoked");
+  const others = added.filter((contact) => !verified.includes(contact) && !cancelled.includes(contact));
   return [
     `This backup was made on ${new Date(exportedAt).toLocaleString()}.`,
     verified.length && `These contacts will be added and trusted as verified: ${nameContacts(verified)}. Cancel if you have stopped trusting any of them since.`,
+    cancelled.length && `Added, but not trusted, because the owner withdrew the key or this address: ${nameContacts(cancelled)}.`,
     others.length && `Added without verification: ${nameContacts(others)}.`,
     withdrawn.length && `No longer trusted as before, because of what the backup knows: ${nameContacts(withdrawn)}.`,
+    updated.length && `The owner has cancelled part of the key saved here, so it is updated from the backup: ${nameContacts(updated)}. Its fingerprint and verification stay the same.`,
     different.length && `Different in the backup, and kept as saved here: ${nameContacts(different)}.`
   ].filter(Boolean).join("\n\n");
 }
 
-function summarizeContactRestore({ added, withdrawn, different }: ContactRestorePlan, unreadable: number): string {
+function summarizeContactRestore({ added, withdrawn, updated, different }: ContactRestorePlan, unreadable: number): string {
   return [
     `${countContacts(added.length)} added.`,
     withdrawn.length && `Trust reduced for ${nameContacts(withdrawn)}.`,
+    updated.length && `Key updated, because its owner cancelled part of it: ${nameContacts(updated)}.`,
     different.length && `Different in the backup, and kept as saved here: ${nameContacts(different)}.`,
     unreadable && `Left out because damaged: ${countContacts(unreadable)}.`
   ].filter(Boolean).join(" ");

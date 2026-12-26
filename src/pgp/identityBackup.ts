@@ -1,5 +1,5 @@
 import * as openpgp from "openpgp";
-import type { ContactBackup } from "../contacts/contactBackup";
+import { readContactBackup, type ContactBackup } from "../contacts/contactBackup";
 import { base64ToArrayBuffer, bytesToBase64, bytesToText, textToBytes } from "../crypto/encoding";
 import {
   AES_GCM_IV_LENGTH_BYTES,
@@ -67,7 +67,8 @@ export class IdentityBackupError extends Error {
 
 /**
  * Seals the vault and the contacts under the vault's own passphrase, which must open the
- * vault first, so a mistyped one cannot produce a backup that nobody can open.
+ * vault first, so a mistyped one cannot produce a backup that nobody can open. The finished
+ * file is opened and read like in a restore, so a backup is never reported that would fail then.
  */
 export async function createIdentityBackup(candidate: unknown, passphrase: string, contacts: ContactBackup): Promise<string> {
   releaseIdentity(await unlockIdentityVault(candidate, passphrase));
@@ -87,7 +88,20 @@ export async function createIdentityBackup(candidate: unknown, passphrase: strin
   };
   const text = JSON.stringify(backup, null, 2);
   if (text.length > MAX_BACKUP_LENGTH) throw new IdentityBackupError("Your identity and contacts are too large to back up.");
+  await assertRestorable(text, passphrase, content);
   return text;
+}
+
+async function assertRestorable(text: string, passphrase: string, { vault, contacts }: BackupContent): Promise<void> {
+  try {
+    const restored = await restoreIdentityBackup(text, passphrase);
+    releaseIdentity(restored.identity);
+    const read = await readContactBackup(restored.contacts);
+    if (restored.vault.fingerprint === vault.fingerprint && !read.unreadable && read.contacts.length === contacts.contacts.length) return;
+  } catch {
+    // Whatever the reason, the file is of no use.
+  }
+  throw new IdentityBackupError("The backup did not pass its check, so it was not saved. Try again.");
 }
 
 /**

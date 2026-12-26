@@ -15,7 +15,8 @@ import {
   type ContactTrustStatus
 } from "../contacts/contact";
 import { planContactRestore, type ContactBackup, type ContactRestorePlan } from "../contacts/contactBackup";
-import { describeUnusableKey, mergePublicKeys, readRevocation, type ParsedPublicKey, type Revocation } from "../pgp/keys";
+import { collectWithdrawals, describeWithdrawal, isAddressWithdrawn, parseWithdrawal, type KeyWithdrawal } from "../contacts/withdrawals";
+import { adoptCancellations, describeUnusableKey, isOpenPgpFingerprint, mergePublicKeys, readRevocation, type ParsedPublicKey, type Revocation } from "../pgp/keys";
 
 // Version 2 contacts hold OpenPGP keys; the RSA prototype's "gmail-e2ee-contacts" database is left untouched.
 export const CONTACT_DATABASE_NAME = "gmail-e2ee-openpgp-contacts";
@@ -24,7 +25,9 @@ const STORE_NAME = "contacts";
 const REVOKED_STORE_NAME = "revoked-keys";
 /** Which exact messages were verified while their signer's key was still current. Holds no text. */
 const MESSAGE_STORE_NAME = "verified-messages";
-const DATABASE_VERSION = 3;
+/** What owners cancelled in keys whose contacts are gone. Holds no names or addresses. */
+const WITHDRAWAL_STORE_NAME = "key-withdrawals";
+const DATABASE_VERSION = 4;
 /** How long an upgrade waits for another tab to finish with the database. That normally takes milliseconds. */
 const UPGRADE_WAIT_MS = 3_000;
 
@@ -94,9 +97,19 @@ async function sortReadable(records: unknown[], revoked: ReadonlySet<string>): P
   return { contacts, damaged };
 }
 
-/** Both stores return their records in key order, so equal content always gives equal text. */
-function describeBasis(records: unknown[], revoked: IDBValidKey[]): string {
-  return JSON.stringify([records, revoked]);
+/** Leaves out records that cannot be used. */
+async function readableWithdrawals(records: unknown[]): Promise<KeyWithdrawal[]> {
+  return (await Promise.all(records.map(parseWithdrawal))).filter((record) => record !== undefined);
+}
+
+/** Each with the key it is saved under. Worked out beforehand, because a transaction cannot wait for it. */
+function identifyWithdrawals(withdrawals: KeyWithdrawal[]): Promise<[string, KeyWithdrawal][]> {
+  return Promise.all(withdrawals.map(async (withdrawal): Promise<[string, KeyWithdrawal]> => [await describeWithdrawal(withdrawal), withdrawal]));
+}
+
+/** The stores return their records in key order, so equal content always gives equal text. */
+function describeBasis(records: unknown[], revoked: IDBValidKey[], withdrawals: unknown[]): string {
+  return JSON.stringify([records, revoked, withdrawals]);
 }
 
 export class ContactStore {
@@ -128,8 +141,9 @@ export class ContactStore {
 
   /** Everything a backup keeps about contacts, read in one step, and how many damaged records it leaves out. */
   async exportBackup(): Promise<ContactBackup & { damaged: number }> {
-    const { contacts, damaged, revoked } = await this.readSaved();
-    return { contacts, revoked, damaged: damaged.length };
+    const { contacts, damaged, revoked, withdrawals } = await this.readSaved();
+    // An entry that is not a fingerprint matches no key, and would make the backup unreadable.
+    return { contacts, revoked: revoked.filter(isOpenPgpFingerprint), withdrawals, damaged: damaged.length };
   }
 
   /** Works out what restoring would change. Saves nothing. */
@@ -144,22 +158,26 @@ export class ContactStore {
    * something the user was not asked about.
    */
   async restore({ plan, basis }: PreparedRestore): Promise<void> {
+    const remembered = await identifyWithdrawals(plan.withdrawals);
     const database = await this.open();
     try {
       await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME], "readwrite");
+        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME, WITHDRAWAL_STORE_NAME], "readwrite");
         const store = transaction.objectStore(STORE_NAME);
         const revokedStore = transaction.objectStore(REVOKED_STORE_NAME);
         let failure: Error | undefined;
         const records = store.getAll();
         const revoked = revokedStore.getAllKeys();
-        // Requests in one transaction finish in order, so the contacts have been read by now.
-        revoked.onsuccess = () => {
+        const withdrawalStore = transaction.objectStore(WITHDRAWAL_STORE_NAME);
+        const withdrawals = withdrawalStore.getAll();
+        // Requests in one transaction finish in order, so everything has been read by now.
+        withdrawals.onsuccess = () => {
           try {
-            if (describeBasis(records.result, revoked.result) !== basis) {
+            if (describeBasis(records.result, revoked.result, withdrawals.result) !== basis) {
               throw new ContactError("Saved contacts changed in another window meanwhile.");
             }
-            for (const contact of [...plan.withdrawn, ...plan.added]) store.put(parseContact(contact));
+            for (const contact of [...plan.withdrawn, ...plan.updated, ...plan.added]) store.put(parseContact(contact));
+            for (const [key, withdrawal] of remembered) withdrawalStore.put(withdrawal, key);
             const known = new Set(revoked.result);
             for (const fingerprint of plan.revoked) {
               if (!known.has(fingerprint)) revokedStore.put({ recordedAt: new Date().toISOString() }, fingerprint);
@@ -179,10 +197,11 @@ export class ContactStore {
   }
 
   private async readSaved() {
-    const { result: records, revoked } = await this.read<unknown[]>((store) => store.getAll());
+    const { result: records, revoked, withdrawals } = await this.read<unknown[]>((store) => store.getAll());
     const { contacts, damaged } = await sortReadable(records, revoked);
     return {
-      contacts, revoked: [...revoked], basis: describeBasis(records, [...revoked]),
+      contacts, revoked: [...revoked], basis: describeBasis(records, [...revoked], withdrawals),
+      withdrawals: await readableWithdrawals(withdrawals),
       damaged: damaged.map((record) => {
         const { id, email, key } = record as { id: string; email?: unknown; key?: { fingerprint?: unknown } | null };
         return { id, email, fingerprint: key?.fingerprint };
@@ -194,7 +213,10 @@ export class ContactStore {
   async deleteDamaged(id: string): Promise<void> {
     const { damaged } = await this.listReadable();
     if (!damaged.some((record) => record.id === id)) throw new ContactConflictError();
-    await this.write(id, "damaged", () => undefined);
+    const { result } = await this.read<{ key?: { publicKeyArmored?: unknown } | null } | undefined>((store) => store.get(id));
+    const armoredKey = result?.key?.publicKeyArmored;
+    const withdrawals = await collectWithdrawals(typeof armoredKey === "string" ? [armoredKey] : []);
+    await this.write(id, "damaged", () => undefined, undefined, withdrawals);
   }
 
   async get(id: string): Promise<Contact> {
@@ -233,9 +255,10 @@ export class ContactStore {
   async create(name: string, email: string, armoredKey: string): Promise<Contact> {
     const details = normalizeContactDetails(name, email);
     await this.learnRevocation(armoredKey);
-    const key = await normalizeContactKey(armoredKey);
-    if (await this.isRevoked(key.fingerprint)) throw new ContactError(describeUnusableKey("revoked"));
-    assertKeyMatchesEmail(key, details.email);
+    const incoming = await normalizeContactKey(armoredKey);
+    if (await this.isRevoked(incoming.fingerprint)) throw new ContactError(describeUnusableKey("revoked"));
+    assertKeyMatchesEmail(incoming, details.email);
+    const key = await this.withKnownWithdrawals(incoming, details.email);
     const now = new Date().toISOString();
     const contact: Contact = {
       version: 2, id: crypto.randomUUID(), ...details, revision: 1,
@@ -286,21 +309,42 @@ export class ContactStore {
     if (revoked) throw new ContactError(describeUnusableKey("revoked"));
     if (normalized.validity !== "valid") throw new ContactError(describeUnusableKey(normalized.validity));
     assertKeyMatchesEmail(normalized, contact.email);
+    normalized = await this.withKnownWithdrawals(normalized, contact.email);
+    // Keep the replaced key itself, so mail it signed can still be checked later.
+    const history = [...changes, {
+      previousFingerprint: previous.fingerprint, previousPublicKeyArmored: previous.publicKeyArmored,
+      previousName: contact.name, previousEmail: contact.email,
+      fingerprint: normalized.fingerprint, changedAt: now, previousVerifiedAt: previous.verifiedAt
+    }];
+    const dropped = history.slice(0, -CONTACT_MAX_KEY_CHANGES).map((change) => change.previousPublicKeyArmored);
     const updated: Contact = {
       ...contact, revision: revision + 1, updatedAt: now,
       key: {
         publicKeyArmored: normalized.armoredKey, fingerprint: normalized.fingerprint,
         status: "changed", firstSeenAt: now, verifiedAt: null,
-        // Keep the replaced key itself, so mail it signed can still be checked later.
-        changes: [...changes, {
-          previousFingerprint: previous.fingerprint, previousPublicKeyArmored: previous.publicKeyArmored,
-          previousName: contact.name, previousEmail: contact.email,
-          fingerprint: normalized.fingerprint, changedAt: now, previousVerifiedAt: previous.verifiedAt
-        }].slice(-CONTACT_MAX_KEY_CHANGES)
+        changes: history.slice(-CONTACT_MAX_KEY_CHANGES)
       }
     };
-    await this.write(id, revision, () => updated);
+    await this.write(id, revision, () => updated, undefined, await collectWithdrawals(dropped));
     return updated;
+  }
+
+  /** Applies what is remembered about a key from a contact that is gone, so an older copy cannot undo it. */
+  private async withKnownWithdrawals(key: ParsedPublicKey, email: string): Promise<ParsedPublicKey> {
+    const known = await this.assertNotWithdrawn(key.fingerprint, email);
+    const updated = known.length ? await adoptCancellations(key.armoredKey, known.map((record) => record.publicKeyArmored)) : undefined;
+    if (updated && updated.validity !== "valid") throw new ContactError(describeUnusableKey(updated.validity));
+    return updated ?? key;
+  }
+
+  /** Returns what is remembered about the key, if its owner did not withdraw this address from it. */
+  private async assertNotWithdrawn(fingerprint: string, email: string): Promise<KeyWithdrawal[]> {
+    const { withdrawals } = await this.read((store) => store.count());
+    const known = (await readableWithdrawals(withdrawals)).filter((record) => record.fingerprint === fingerprint);
+    if (await isAddressWithdrawn(known, fingerprint, email)) {
+      throw new ContactError("The owner withdrew this address from this key. Ask for their new public key.");
+    }
+    return known;
   }
 
   /** Saves an owner's revocation: for this contact's current key, one it used before, or, failing both, the key alone. */
@@ -374,6 +418,7 @@ export class ContactStore {
     if (details.email !== contact.email) {
       const parsed = await inspectContactKey(key.publicKeyArmored);
       assertKeyMatchesEmail(parsed, details.email);
+      await this.assertNotWithdrawn(parsed.fingerprint, details.email);
       // A key withdrawn only from the earlier address can still be compared and verified for this one.
       const addressOnly = key.status === "revoked" && parsed.validity !== "revoked" && !await this.isRevoked(key.fingerprint);
       key = { ...key, status: addressOnly ? "unverified" : withoutVerification(key.status), verifiedAt: null };
@@ -384,8 +429,9 @@ export class ContactStore {
   }
 
   async delete(id: string, revision: number): Promise<void> {
-    await this.current(id, revision);
-    await this.write(id, revision, () => undefined);
+    const { key } = await this.current(id, revision);
+    const withdrawals = await collectWithdrawals([key.publicKeyArmored, ...key.changes.map((change) => change.previousPublicKeyArmored)]);
+    await this.write(id, revision, () => undefined, undefined, withdrawals);
   }
 
   /**
@@ -460,14 +506,17 @@ export class ContactStore {
   }
 
   /** Reads contacts together with the revoked fingerprints, in one step, so neither can be newer than the other. */
-  private async read<T>(requestFor: (store: IDBObjectStore) => IDBRequest<T>): Promise<{ result: T; revoked: Set<string> }> {
+  private async read<T>(requestFor: (store: IDBObjectStore) => IDBRequest<T>): Promise<{ result: T; revoked: Set<string>; withdrawals: unknown[] }> {
     const database = await this.open();
     try {
       return await new Promise((resolve, reject) => {
-        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME], "readonly");
+        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME, WITHDRAWAL_STORE_NAME], "readonly");
         const request = requestFor(transaction.objectStore(STORE_NAME));
         const revoked = transaction.objectStore(REVOKED_STORE_NAME).getAllKeys();
-        transaction.oncomplete = () => resolve({ result: request.result, revoked: new Set(revoked.result as string[]) });
+        const withdrawals = transaction.objectStore(WITHDRAWAL_STORE_NAME).getAll();
+        transaction.oncomplete = () => resolve({
+          result: request.result, revoked: new Set(revoked.result as string[]), withdrawals: withdrawals.result
+        });
         transaction.onerror = () => reject(new ContactError("Unable to read saved contacts."));
         transaction.onabort = () => reject(new ContactError("Contact read was interrupted."));
       });
@@ -479,21 +528,25 @@ export class ContactStore {
   /**
    * `revision` is the one being replaced, null for a new contact, or "damaged" to skip checks
    * the record cannot pass. `revoked` is a key fingerprint to record as revoked in the same
-   * step; without an `id`, that is all that is written.
+   * step; without an `id`, that is all that is written. `withdrawals` is what to remember of
+   * keys that this write removes.
    */
   private async write(
     id: string | undefined,
     revision: number | null | "damaged",
     next: () => Contact | undefined,
-    revoked?: string
+    revoked?: string,
+    withdrawals: KeyWithdrawal[] = []
   ): Promise<void> {
+    const remembered = await identifyWithdrawals(withdrawals);
     const database = await this.open();
     try {
       await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME, MESSAGE_STORE_NAME], "readwrite");
+        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME, MESSAGE_STORE_NAME, WITHDRAWAL_STORE_NAME], "readwrite");
         const store = transaction.objectStore(STORE_NAME);
         let failure: Error | undefined;
         if (revoked) transaction.objectStore(REVOKED_STORE_NAME).put({ recordedAt: new Date().toISOString() }, revoked);
+        for (const [key, withdrawal] of remembered) transaction.objectStore(WITHDRAWAL_STORE_NAME).put(withdrawal, key);
         const request = id === undefined ? undefined : store.get(id);
         if (request) request.onsuccess = () => {
           try {
@@ -537,6 +590,8 @@ export class ContactStore {
         let waiting: ReturnType<typeof setTimeout> | undefined;
         let givenUp = false;
         request.onupgradeneeded = ({ oldVersion }) => {
+          request.result.createObjectStore(WITHDRAWAL_STORE_NAME);
+          if (oldVersion >= 3) return;
           request.result.createObjectStore(MESSAGE_STORE_NAME, {
             keyPath: ["digest", "reader", "signerFingerprint", "contactId"]
           }).createIndex("contactId", "contactId");

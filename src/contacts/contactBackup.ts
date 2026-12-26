@@ -1,6 +1,7 @@
 // What a backup holds about contacts, and the rules for bringing it into a browser that may
-// already have contacts of its own. Everything already here is kept. A backup can add contacts
-// and take trust away, but never gives back trust that was withdrawn here.
+// already have contacts of its own. Everything already here is kept, except where the backup
+// shows that a key's owner has cancelled something. A backup can add contacts and take trust
+// away, but never gives back trust that was withdrawn here.
 import {
   inspectContactKey,
   isVerifiedContactKey,
@@ -9,13 +10,16 @@ import {
   withRevocations,
   type Contact
 } from "./contact";
-import { isOpenPgpFingerprint, mergePublicKeys, type ParsedPublicKey } from "../pgp/keys";
+import { adoptCancellations, isOpenPgpFingerprint } from "../pgp/keys";
+import { isAddressWithdrawn, parseWithdrawal, type KeyWithdrawal } from "./withdrawals";
 
 export interface ContactBackup {
   /** Every readable contact, with its verification and key history. */
   contacts: Contact[];
   /** Fingerprints of keys whose owners revoked them, including those no contact uses. */
   revoked: string[];
+  /** What owners cancelled in keys that no contact holds any more. */
+  withdrawals?: KeyWithdrawal[];
 }
 
 /** What is saved in this browser when a restore is planned. */
@@ -29,10 +33,14 @@ export interface ContactRestorePlan {
   added: Contact[];
   /** Contacts saved here that lose their verification, because of something the backup knows. */
   withdrawn: Contact[];
+  /** Contacts saved here whose key, as its owner changed it, is taken from the backup. Their verification stays. */
+  updated: Contact[];
   /** Contacts in the backup that differ from the ones saved here, which stay as they are. */
   different: Contact[];
   /** Every key known to be revoked, here or in the backup. */
   revoked: string[];
+  /** Everything remembered about keys without a contact, here or in the backup. */
+  withdrawals: KeyWithdrawal[];
 }
 
 export class ContactBackupError extends Error {
@@ -44,10 +52,16 @@ export class ContactBackupError extends Error {
 
 /** Checks the contacts of a backup like saved ones. One that fails is left out and counted. */
 export async function readContactBackup(candidate: unknown): Promise<ContactBackup & { unreadable: number }> {
-  const { contacts: records, revoked } = (candidate ?? {}) as Partial<Record<keyof ContactBackup, unknown>>;
-  if (!Array.isArray(records) || !Array.isArray(revoked) ||
+  const { contacts: records, revoked, withdrawals: remembered = [] } = (candidate ?? {}) as Partial<Record<keyof ContactBackup, unknown>>;
+  if (!Array.isArray(records) || !Array.isArray(revoked) || !Array.isArray(remembered) ||
       !revoked.every((value): value is string => typeof value === "string" && isOpenPgpFingerprint(value))) {
     throw new ContactBackupError();
+  }
+  const withdrawals: KeyWithdrawal[] = [];
+  for (const record of remembered) {
+    const withdrawal = await parseWithdrawal(record);
+    if (!withdrawal) throw new ContactBackupError();
+    withdrawals.push(withdrawal);
   }
   const revokedKeys = new Set(revoked);
   const contacts: Contact[] = [];
@@ -59,15 +73,21 @@ export async function readContactBackup(candidate: unknown): Promise<ContactBack
       unreadable += 1;
     }
   }
-  return { contacts, revoked, unreadable };
+  return { contacts, revoked, withdrawals, unreadable };
 }
 
 export async function planContactRestore(backup: ContactBackup, saved: SavedContacts, now: string): Promise<ContactRestorePlan> {
-  const evidence = await collectEvidence([...saved.contacts, ...backup.contacts]);
+  const withdrawals = [...saved.withdrawals ?? [], ...backup.withdrawals ?? []];
+  const copies = collectCopies([...saved.contacts, ...backup.contacts], withdrawals);
   const revoked = new Set([...saved.revoked, ...backup.revoked]);
-  for (const [fingerprint, key] of evidence) if (key.validity === "revoked") revoked.add(fingerprint);
+  for (const [fingerprint, armoredKeys] of copies) {
+    if (armoredKeys.size < 2 || revoked.has(fingerprint)) continue;
+    for (const armoredKey of armoredKeys) {
+      if ((await inspectContactKey(armoredKey)).validity === "revoked") revoked.add(fingerprint);
+    }
+  }
   const applyOwnerDecisions = async (contact: Contact) =>
-    withRevocations(await withAddressWithdrawals(contact, evidence), revoked);
+    withRevocations(await withCancellations(contact, copies, withdrawals), revoked);
 
   const added: Contact[] = [];
   const different: Contact[] = [];
@@ -86,6 +106,7 @@ export async function planContactRestore(backup: ContactBackup, saved: SavedCont
   }
 
   const withdrawn: Contact[] = [];
+  const updatedKeys: Contact[] = [];
   for (const contact of saved.contacts) {
     let updated = await applyOwnerDecisions(contact);
     const later = backup.contacts.find((other) => other.id === contact.id);
@@ -93,14 +114,14 @@ export async function planContactRestore(backup: ContactBackup, saved: SavedCont
       updated = { ...updated, key: { ...updated.key, status: "unverified", verifiedAt: null } };
     }
     if (JSON.stringify(updated) !== JSON.stringify(contact)) {
-      withdrawn.push({ ...updated, revision: contact.revision + 1, updatedAt: now });
+      (hasLostTrust(contact, updated) ? withdrawn : updatedKeys).push({ ...updated, revision: contact.revision + 1, updatedAt: now });
     }
   }
-  return { added, withdrawn, different, revoked: [...revoked] };
+  return { added, withdrawn, updated: updatedKeys, different, revoked: [...revoked], withdrawals };
 }
 
-/** Everything each key's owner is known to have published, where the copies seen differ. */
-async function collectEvidence(contacts: Contact[]): Promise<Map<string, ParsedPublicKey>> {
+/** Every distinct copy of each key, by fingerprint. */
+function collectCopies(contacts: Contact[], withdrawals: KeyWithdrawal[]): Map<string, Set<string>> {
   const copies = new Map<string, Set<string>>();
   const add = (fingerprint: string, armoredKey: string) => {
     copies.set(fingerprint, (copies.get(fingerprint) ?? new Set()).add(armoredKey));
@@ -109,37 +130,47 @@ async function collectEvidence(contacts: Contact[]): Promise<Map<string, ParsedP
     add(key.fingerprint, key.publicKeyArmored);
     for (const change of key.changes) add(change.previousFingerprint, change.previousPublicKeyArmored);
   }
-  const evidence = new Map<string, ParsedPublicKey>();
-  for (const [fingerprint, armoredKeys] of copies) {
-    if (armoredKeys.size < 2) continue;
-    const [first, ...others] = await Promise.all([...armoredKeys].map(inspectContactKey));
-    let merged = first;
-    for (const other of others) merged = await mergePublicKeys(merged, other);
-    evidence.set(fingerprint, merged);
-  }
-  return evidence;
+  for (const { fingerprint, publicKeyArmored } of withdrawals) add(fingerprint, publicKeyArmored);
+  return copies;
 }
 
-/** Ends trust for an address its owner withdrew from a key, if another copy of the key shows that. */
-async function withAddressWithdrawals(contact: Contact, evidence: Map<string, ParsedPublicKey>): Promise<Contact> {
+/** Takes in what other copies of the contact's keys show their owner has cancelled, and ends trust for a withdrawn address. */
+async function withCancellations(contact: Contact, copies: Map<string, Set<string>>, withdrawals: KeyWithdrawal[]): Promise<Contact> {
   const { key } = contact;
-  const known = evidence.get(key.fingerprint);
-  const withdrawn = key.status !== "revoked" && known !== undefined && !known.emails.includes(contact.email);
+  const adopt = async (fingerprint: string, armoredKey: string) => {
+    const others = [...copies.get(fingerprint) ?? []].filter((copy) => copy !== armoredKey);
+    return others.length ? adoptCancellations(armoredKey, others) : undefined;
+  };
+  const updated = await adopt(key.fingerprint, key.publicKeyArmored);
+  const withdrawn = key.status !== "revoked" && ((updated !== undefined && !updated.emails.includes(contact.email)) ||
+    await isAddressWithdrawn(withdrawals, key.fingerprint, contact.email));
   const changes = await Promise.all(key.changes.map(async (change) => {
-    const merged = evidence.get(change.previousFingerprint);
+    const { previousFingerprint, previousPublicKeyArmored } = change;
     const owner = change.previousEmail ?? contact.email;
-    if (!merged || change.previousVerifiedAt === null || merged.emails.includes(owner)) return change;
-    // An older entry may never have carried the address it falls back to. Then nothing was withdrawn.
-    if (!(await inspectContactKey(change.previousPublicKeyArmored)).emails.includes(owner)) return change;
-    return { ...change, previousPublicKeyArmored: merged.armoredKey, previousVerifiedAt: null };
+    const newer = await adopt(previousFingerprint, previousPublicKeyArmored);
+    const ended = change.previousVerifiedAt !== null && (await isAddressWithdrawn(withdrawals, previousFingerprint, owner) ||
+      // An older entry may never have carried the address it falls back to. Then nothing was withdrawn.
+      (newer !== undefined && !newer.emails.includes(owner) && (await inspectContactKey(previousPublicKeyArmored)).emails.includes(owner)));
+    return {
+      ...change,
+      ...(newer ? { previousPublicKeyArmored: newer.armoredKey } : {}),
+      ...(ended ? { previousVerifiedAt: null } : {})
+    };
   }));
   return {
     ...contact,
     key: {
       ...key, changes,
-      ...(withdrawn ? { publicKeyArmored: known.armoredKey, status: "revoked" as const, verifiedAt: null } : {})
+      ...(updated ? { publicKeyArmored: updated.armoredKey } : {}),
+      ...(withdrawn ? { status: "revoked" as const, verifiedAt: null } : {})
     }
   };
+}
+
+/** True if any verification in `before`, of the current key or an earlier one, is gone in `after`. */
+function hasLostTrust(before: Contact, after: Contact): boolean {
+  return before.key.status !== after.key.status ||
+    before.key.changes.some((change, index) => change.previousVerifiedAt !== after.key.changes[index].previousVerifiedAt);
 }
 
 /** Adds nothing back that a contact saved here has replaced, or that is no longer verified here. */
