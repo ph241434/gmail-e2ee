@@ -3,7 +3,8 @@
 import type { FrameLocator, Page } from "@playwright/test";
 import * as openpgp from "openpgp";
 import {
-  addContact, composeEncrypted, composeFrame, createIdentity, expect, openMail, ownPublicKey, PASSPHRASE, test, writeMessage
+  addContact, composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, ownPublicKey, PASSPHRASE,
+  test, writeMessage
 } from "./fixtures";
 
 const ME = "pavel@example.test";
@@ -15,6 +16,7 @@ type View = Page | FrameLocator;
 
 /** Lets the page's nth read of the lock state get its answer, then holds that answer back until `letGo`. */
 async function holdSessionRead(view: View, nth: number): Promise<void> {
+  await view.locator("body").evaluate(countWork);
   await view.locator("body").evaluate((_body, wanted) => {
     const page = window as Held;
     const area = chrome.storage.session as unknown as { get(key: string): Promise<unknown> };
@@ -35,6 +37,7 @@ async function holdSessionRead(view: View, nth: number): Promise<void> {
 
 /** Lets the panel's last read of the saved contacts finish, then holds its answer back until `letGo`. */
 async function holdLastContactRead(view: View): Promise<void> {
+  await view.locator("body").evaluate(countWork);
   await view.locator("body").evaluate(() => {
     const page = window as Held;
     const area = chrome.storage.session as unknown as { get(key: string): Promise<unknown> };
@@ -65,6 +68,7 @@ async function holdNextCrypto(
   page: Page,
   names = ["importKey", "deriveKey", "deriveBits", "digest", "sign", "verify", "encrypt", "decrypt"]
 ): Promise<void> {
+  await page.evaluate(countWork);
   await page.evaluate((names) => {
     const held = window as Held;
     held.held = false;
@@ -82,12 +86,6 @@ async function holdNextCrypto(
 }
 
 const isHeld = (view: View) => expect.poll(() => view.locator("body").evaluate(() => (window as Held).held)).toBe(true);
-async function letGo(view: View): Promise<void> {
-  await view.locator("body").evaluate(() => (window as Held).letGo!());
-  // Long enough for the outdated step to finish and do its damage, if it still can. Waited
-  // for out here, because the damage can be that the panel itself closes.
-  await new Promise((done) => setTimeout(done, 1_500));
-}
 const isUnlocked = (page: Page) => page.evaluate(async () =>
   "unlockedIdentity" in await (chrome.storage.session as unknown as { get(key: string): Promise<object> }).get("unlockedIdentity"));
 
@@ -127,6 +125,7 @@ async function showDecrypted(manager: Page, text: string): Promise<void> {
 test("1: a key manager that is still opening does not miss a lock", async ({ context, extensionId }) => {
   const manager = await createIdentity(context, extensionId, "First", ME);
   const late = await context.newPage();
+  await late.addInitScript(countWork);
   // The new window reads "unlocked", and gets to see that answer only after the lock.
   await late.addInitScript(() => {
     const page = window as Held;

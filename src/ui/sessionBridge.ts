@@ -30,14 +30,17 @@ export interface SessionBridge {
   /**
    * Shares an identity. Refuses with LockedMeanwhileError if the user locked since `attempt`.
    * `assertCurrent` must throw if the identity's vault is no longer the saved one; no other
-   * page can lock or share an identity between that check and the write.
+   * page can share an identity between that check and the write. A lock does not wait for
+   * that, but it still wins, because it is looked for once more after the write.
    */
   save(identity: UnlockedIdentity, attempt: UnlockAttempt, assertCurrent: () => Promise<void>): Promise<void>;
   /**
-   * Runs `commit`, which saves a change to the vault, and then locks every page, as one step.
-   * Refuses with LockedMeanwhileError, without running `commit`, if the identity was locked
-   * since `attempt`. If `commit` fails, nothing is locked. An unlock that began before this
-   * cannot be shared afterwards.
+   * Runs `commit`, which saves a change to the vault, and then locks every page. No other page
+   * can share an identity in between, but these are two steps: if `commit` succeeds and this
+   * still fails, the change is saved and the lock is not confirmed, which the user has to be
+   * told. If `commit` fails, nothing is locked. Refuses with LockedMeanwhileError, without
+   * running `commit`, if the identity was locked since `attempt`. An unlock that began before
+   * this cannot be shared afterwards.
    */
   commitAndLock(attempt: UnlockAttempt, commit: () => Promise<void>): Promise<void>;
   clear(): Promise<void>;
