@@ -318,15 +318,16 @@ export class ContactStore {
   }
 
   /**
-   * True if this exact message was recorded, and the decision it was recorded under stood until
-   * the key was replaced. A key since revoked, withdrawn or forgotten vouches for nothing.
+   * True if this exact message was recorded, and the decision it was recorded under still stands
+   * or stood until the key was replaced. A key since revoked, withdrawn or forgotten vouches for nothing.
    */
   async isVerifiedMessage(message: VerifiedMessage): Promise<boolean> {
     const { digest, reader, signerFingerprint, contactId, verifiedAt } = message;
     const record = await this.withMessage("readonly", message, (messages, contact, revoked) => {
       const stands = contactId
-        ? !!contact && getPreviouslyVerifiedKeys(contact).some((change) =>
-          change.previousFingerprint === signerFingerprint && change.previousVerifiedAt === verifiedAt)
+        ? !!contact && ((isVerifiedContactKey(contact, signerFingerprint) && contact.key.verifiedAt === verifiedAt) ||
+          getPreviouslyVerifiedKeys(contact).some((change) =>
+            change.previousFingerprint === signerFingerprint && change.previousVerifiedAt === verifiedAt))
         : verifiedAt === "";
       return revoked || !stands ? undefined : messages.get([digest, reader, signerFingerprint, contactId]);
     }) as Partial<VerifiedMessage> | undefined;
