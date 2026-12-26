@@ -86,20 +86,18 @@ export async function decryptMessage(
   expectedSigners: openpgp.PublicKey[],
   replaced: ReplacedSigners = { keys: [], isKnown: async () => false }
 ): Promise<DecryptedMessage> {
-  const message = await readArmoredMessage(armoredMessage);
   // Current keys come first, here and in OpenPGP.js, which uses the first key a signature names.
   const signers = [...expectedSigners, ...replaced.keys];
-  let result: Awaited<ReturnType<typeof openpgp.decrypt<string>>>;
+  type Result = Awaited<ReturnType<typeof openpgp.decrypt<string>>>;
+  // Signatures are checked below rather than with expectSigned, so a failure can say
+  // why. The decrypted text stays inside this function unless a signature verifies.
+  const decryptWith = async (message: openpgp.Message<string>, verificationKeys: openpgp.PublicKey[]) => await openpgp.decrypt({
+    message, decryptionKeys: recipient, verificationKeys, format: "utf8", config: OPENPGP_CONFIG
+  }) as Result;
+  const message = await readArmoredMessage(armoredMessage);
+  let result: Result;
   try {
-    // Signatures are checked below rather than with expectSigned, so a failure can say
-    // why. The decrypted text stays inside this function unless a signature verifies.
-    result = await openpgp.decrypt({
-      message,
-      decryptionKeys: recipient,
-      verificationKeys: signers,
-      format: "utf8",
-      config: OPENPGP_CONFIG
-    }) as typeof result;
+    result = await decryptWith(message, signers);
   } catch (error) {
     const detail = error instanceof Error ? error.message : "";
     throw /session key|decryption key|No (?:valid )?decryption/i.test(detail)
@@ -111,15 +109,25 @@ export async function decryptMessage(
   }
   let namesExpectedSigner = false;
   const signedByReplaced: string[] = [];
-  for (const signature of result.signatures) {
-    const signer = signers.find((key) => key.getKeys(signature.keyID).length > 0);
-    if (!signer) continue;
+  for (const [index, signature] of result.signatures.entries()) {
+    const candidates = signers.filter((key) => key.getKeys(signature.keyID).length > 0);
+    if (!candidates.length) continue;
     namesExpectedSigner = true;
-    try {
-      await signature.verified;
-    } catch {
-      continue;
+    let signer: openpgp.PublicKey | undefined;
+    for (const candidate of candidates) {
+      try {
+        // More than one key can carry the same ID. OpenPGP.js tried only the first, so ask about each of the others.
+        const checked = candidate === candidates[0]
+          ? signature
+          : (await decryptWith(await readArmoredMessage(armoredMessage), [candidate])).signatures[index];
+        await checked.verified;
+        signer = candidate;
+        break;
+      } catch {
+        // Not this one.
+      }
     }
+    if (!signer) continue;
     const signerFingerprint = normalizeFingerprint(signer.getFingerprint());
     if (expectedSigners.includes(signer)) return { text: result.data, signerFingerprint };
     signedByReplaced.push(signerFingerprint);

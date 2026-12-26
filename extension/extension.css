@@ -6,7 +6,7 @@
 .popup .identity-summary { margin-top: 4px; }
 
 /* Reader and compose frames, shown inside the Gmail page. */
-.frame-body { background: #fff; }
+.frame-body, html:has(> .frame-body) { background: #fff; }
 .frame { padding: 10px 12px 12px; }
 .frame-status { color: #52606a; font-size: 0.82rem; font-weight: 600; overflow-wrap: anywhere; }
 .frame-status[data-mode="ok"] { color: #19583e; }
@@ -17,6 +17,7 @@
 .frame-problems { margin: 8px 0 0; padding-left: 18px; color: #903a20; font-size: 0.82rem; }
 /* Gmail's normal compose window leaves the panel about 220 pixels, so it is kept compact. */
 .compose-frame .frame { padding: 8px 10px 6px; }
+.compose-frame .frame-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compose-form { display: grid; gap: 6px; margin-top: 6px; }
 .compose-to { display: flex; align-items: center; gap: 8px; }
 .compose-to label { flex: none; margin: 0; font-size: 0.8rem; }
@@ -28,7 +29,7 @@
 .compose-form .button-row button { flex: 0 1 180px; }
 /* When Gmail gives the panel less room than it needs, the panel scrolls. The buttons stay in view, and so does the reason a message was refused. */
 .compose-actions { position: sticky; bottom: 0; background: #fff; }
-.compose-actions .frame-problems { max-height: 4.5em; margin: 0; padding-top: 4px; overflow-y: auto; line-height: 1.4; overflow-wrap: anywhere; }
+.compose-actions .frame-problems { box-sizing: border-box; height: 4.5em; margin: 0; padding-top: 4px; overflow-y: auto; line-height: 1.4; overflow-wrap: anywhere; }
 .compose-form .button-row { margin-top: 0; padding: 4px 0 2px; }
 .compose-form .button-row button { margin-top: 0; }
 /* The compose panel may scroll; reserving the scrollbar space keeps its text from reflowing, and its height from changing, when the scrollbar comes and goes. */
