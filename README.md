@@ -16,7 +16,7 @@ Implemented:
 - sign-then-encrypt messages via [OpenPGP.js](https://openpgpjs.org/) 6.3.2 (RFC 9580), always encrypted to the sender as well as the recipients
 - several recipients per message, looked up by email among verified contacts
 - key rotation that keeps retired keys, so earlier mail stays readable
-- backup and restore of the sealed identity, plus private-key export to and import from other OpenPGP software
+- backup and restore of the identity and contacts in one sealed file, plus private-key export to and import from other OpenPGP software
 - armored public-key import/export, OpenPGP fingerprints
 - persistent contacts with one public key each, verification, key-change detection and history
 - the contact email must be one of the key's self-signed user IDs
@@ -99,8 +99,10 @@ The passphrase policy requires 12 to 1,024 characters. A forgotten passphrase ca
 
 Everything is under **Backup and import** (`src/pgp/identityBackup.ts`):
 
-- **Download backup** saves the sealed vault as a JSON file. It contains no unencrypted key material and opens only with the passphrase the vault has at that moment, so it is as strong as that passphrase. Changing the vault passphrase later does not change files you already have. Retired keys are included.
-- **Restore backup** opens the file with its passphrase first and saves it only if that succeeds, so a damaged file or wrong passphrase can never replace a working vault.
+- **Download backup** asks for the vault passphrase and saves one JSON file. It holds the vault with its retired keys, and your contacts with their verification, key history and every recorded revocation. All of it is sealed together with AES-256-GCM under a key derived from the vault passphrase, so the file shows no name, address or key, and a change to it is noticed. It opens only with the passphrase the vault has at that moment, and is as strong as that passphrase. Changing the vault passphrase later does not change files you already have.
+- **Restore backup** opens the file with its passphrase first and saves it only if that succeeds, so a damaged file or wrong passphrase can never replace a working vault. If the backup adds contacts or ends trust in one, it first names them, and which will be trusted as verified. **Cancel** there restores nothing.
+- **Contacts already in this browser win.** A backup adds contacts that are missing here. One that is already here, by address, key or origin, stays as it is, and the page names it if the backup differs. A backup can take trust away but never give it back: a revocation counts whichever side knows of it, and so does a verification that the backup shows was withdrawn after the key was verified here.
+- **Older backups** (version 1) hold only the vault. They still restore, and leave the contacts here unchanged. Versions of this app from before contacts were included cannot open the new files.
 - **Export private key** writes the current key as a standard armored private key protected by a passphrase you choose, for `gpg --import` or another OpenPGP app. Retired keys are not included. The export avoids salt and IV values that look like text, which GnuPG 2.4.8 was seen to mishandle after a batch import. This removes one cause of failure; see the known issue under Interoperability for another.
 - **Import key** takes an existing armored private key, for example from `gpg --export-secret-keys --armor`, unlocks it with its own passphrase if it has one, and seals it in a new vault. Only version 4 keys with valid signing and encryption keys are accepted.
 
@@ -123,7 +125,7 @@ Contacts live in the separate `gmail-e2ee-openpgp-contacts` database. Each conta
 - A different fingerprint marks the contact **Key changed**, clears verification, and records the old and new fingerprints. Returning to an older key also needs fresh verification.
 - **A replaced key is not trusted for new mail.** A message signed only with one is refused with a security warning that asks you to have it sent again with the current, verified key. The date on a message is never considered, because whoever holds the key chooses it.
 - **Mail you already read stays readable.** When a message is verified while its signer's key is current, the browser records which exact encrypted message that was (a SHA-256 hash of it, no text). After the key is replaced, that message still opens, marked "Earlier message", under the name and address the key was verified for. The record stops counting if the key is revoked, its verification was ever withdrawn, or the contact is deleted.
-- This has a cost: older mail you never opened in this browser with this version is refused once the sender's key is replaced. Records are not in backups, so a new browser starts without any.
+- This has a cost: older mail you never opened in this browser with this version is refused once the sender's key is replaced. These records are not in backups, although contacts and their key history are, so a new browser starts without any.
 - The same applies to your own earlier keys. Mail you wrote or opened here before rotating stays readable. Mail others sent *to* your earlier key is not affected.
 - To trust a replaced key again, load it for the contact and verify its fingerprint again. Nothing does that by itself.
 - User IDs that do not carry a valid self-signature from the key owner are ignored, since anyone can append one to someone else's key.
@@ -201,7 +203,8 @@ This does not hide sender and recipient addresses, timestamps, message size, rou
 - Fingerprint verification depends on a separate trusted channel; importing a key proves nothing about who owns it.
 - Contacts, trust records, history and the list of verified messages are stored unencrypted and are not signed or tamper-proof against code running in this origin.
 - There is no passphrase recovery and no automatic sync between devices. A backup file or exported key must be moved by hand, and each is only as strong as its passphrase. Replacing or deleting the vault without a backup makes every message encrypted to it unreadable. Rotating the key does not.
-- Contacts and their trust decisions are not part of a backup.
+- A backup shows trust as it was when it was made. If you deleted a contact since, nothing here remembers why, so restoring can bring it back as verified. The page names such contacts before anything is saved. An owner's revocation is remembered and still counts.
+- Nothing can show that a backup file is the latest one. Someone who can swap your file for an older one of yours can hide later changes.
 - The record of messages verified before a key was replaced shows only that this browser saw them in time. If someone was already using a stolen key back then, their message is on record too. Import the owner's revocation to end that.
 - Rotation does not publish a revocation for the old key, and contacts learn about the new key only when you send it to them.
 - Messages are plain text. Subjects, attachments and HTML bodies are not handled yet. In Gmail, the subject line and every other header stay visible to Google.
@@ -256,6 +259,7 @@ e2e/                            browser tests, and the stand-in Gmail page they 
 src/
   contacts/
     contact.ts                  contact model, validation, key/email binding
+    contactBackup.ts            contacts in a backup, and the rules for restoring them
     recipients.ts               address parsing and recipient lookup
     signers.ts                  which keys may vouch for a message
   crypto/encoding.ts            Base64 and text helpers
@@ -274,6 +278,7 @@ src/
     sessionBridge.ts            hook for sharing the unlocked identity between pages
   main.ts                       page layout and workflow
 tests/
+  contactBackup.test.ts
   contacts.test.ts
   extensionProtocol.test.ts
   extensionSession.test.ts

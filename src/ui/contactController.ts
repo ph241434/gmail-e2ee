@@ -82,6 +82,11 @@ export class ContactController {
     return this.store;
   }
 
+  /** Reads and writes the contacts of a backup. */
+  get backups(): Pick<ContactStore, "exportBackup" | "prepareRestore" | "restore"> {
+    return this.store;
+  }
+
   /** The key on the "Encrypt to" card, tied to the saved contact as it is now. Call after checkBeforeUse. */
   selectedRecipient(): ReadyRecipient | undefined {
     const { recipientPublicKey: key, recipientFingerprint: fingerprint } = this.session;

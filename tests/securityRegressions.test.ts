@@ -8,7 +8,7 @@ import { expireUnlockedIdentity, loadUnlockedIdentity, saveUnlockedIdentity, typ
 import type { Contact } from "../src/contacts/contact";
 import { assertRecipientsUnchanged, parseAddressList, resolveRecipients } from "../src/contacts/recipients";
 import { contactSigners, describeSigner, listTrustedSigners } from "../src/contacts/signers";
-import { createIdentityBackup, importPrivateKey, restoreIdentityBackup } from "../src/pgp/identityBackup";
+import { createIdentityBackup, importPrivateKey, MAX_BACKUP_LENGTH, restoreIdentityBackup } from "../src/pgp/identityBackup";
 import {
   createIdentityVault,
   createTemporaryIdentity,
@@ -22,8 +22,10 @@ import {
 import { generateIdentityKey, OPENPGP_CONFIG } from "../src/pgp/keys";
 import { decryptMessage, encryptMessage } from "../src/pgp/message";
 import { CONTACT_DATABASE_NAME, ContactStore } from "../src/storage/contactStorage";
+import { version1Backup } from "./version1Backup";
 
 const PASSPHRASE = "regression test passphrase";
+const NO_CONTACTS = { contacts: [], revoked: [] };
 const ALICE = { name: "Alice", email: "alice@example.test" };
 const BOB = { name: "Bob", email: "bob@example.test" };
 
@@ -52,7 +54,7 @@ afterEach(() => { vi.useRealTimers(); });
 describe("expired keys", () => {
   test("an expired identity still opens, reads old mail, restores and rotates, but cannot send", async () => {
     const imported = await importPrivateKey((await expiringKey(ALICE)).armor(), "", PASSPHRASE);
-    const backup = createIdentityBackup(imported.vault);
+    const backup = await createIdentityBackup(imported.vault, PASSPHRASE, NO_CONTACTS);
     const own = imported.identity.publicKey.key;
     const mail = await encryptMessage("before expiry", [own], imported.identity.privateKey);
     afterExpiry();
@@ -234,14 +236,14 @@ describe("vault and backup", () => {
 
   test("a backup with a private key in its public-key field is refused", async () => {
     const { vault, identity } = await createIdentityVault(ALICE, PASSPHRASE);
-    const backup = JSON.parse(createIdentityBackup(vault));
+    const backup = JSON.parse(version1Backup(vault));
     backup.vault.publicKeyArmored = identity.privateKey.armor();
     await expect(restoreIdentityBackup(JSON.stringify(backup), PASSPHRASE)).rejects.toThrow();
   });
 
   test("restoring drops fields a vault does not have", async () => {
     const { vault } = await createIdentityVault(ALICE, PASSPHRASE);
-    const backup = JSON.parse(createIdentityBackup(vault));
+    const backup = JSON.parse(version1Backup(vault));
     backup.vault.note = "smuggled";
     const restored = await restoreIdentityBackup(JSON.stringify(backup), PASSPHRASE);
     expect(JSON.stringify(restored.vault)).not.toContain("smuggled");
@@ -249,7 +251,8 @@ describe("vault and backup", () => {
 
   test("a backup too large to restore is never created", async () => {
     const { vault } = await createIdentityVault(ALICE, PASSPHRASE);
-    expect(() => createIdentityBackup({ ...vault, publicKeyArmored: vault.publicKeyArmored + "x".repeat(5_000_000) })).toThrow("too large");
+    const contacts = { contacts: [{ name: "x".repeat(MAX_BACKUP_LENGTH) } as Contact], revoked: [] };
+    await expect(createIdentityBackup(vault, PASSPHRASE, contacts)).rejects.toThrow("too large");
   });
 
   test("an imported identity without a name can rotate", async () => {

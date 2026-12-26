@@ -15,6 +15,8 @@ import {
   type IdentityVault,
   type UnlockedIdentity
 } from "./pgp/identityVault";
+import type { Contact } from "./contacts/contact";
+import { readContactBackup, type ContactRestorePlan } from "./contacts/contactBackup";
 import { assertRecipientsUnchanged, describeRecipientProblem, parseAddressList, resolveRecipients } from "./contacts/recipients";
 import { readMessage, rememberSentMessage } from "./contacts/readMessage";
 import { isSameSigner } from "./contacts/signers";
@@ -28,6 +30,7 @@ import {
   loadIdentityVault,
   saveIdentityVault
 } from "./storage/identityVaultStorage";
+import type { PreparedRestore } from "./storage/contactStorage";
 import { isPublicKeyVerified } from "./trust/publicKeyTrust";
 import { getVaultView, KeySession, type ActiveKeySource } from "./ui/keySession";
 import { ContactController } from "./ui/contactController";
@@ -166,9 +169,14 @@ app.innerHTML = `
       </details>
       <details id="backup-options" class="advanced-options">
         <summary>Backup and import</summary>
-        <div class="advanced-actions">
-          <button id="download-backup" class="secondary-button" type="button" hidden>Download backup</button>
-        </div>
+        <form id="download-backup-form" class="vault-controls" hidden>
+          <div class="passphrase-field">
+            <label for="backup-passphrase">Vault passphrase, to seal the backup</label>
+            <input id="backup-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
+          </div>
+          <button id="download-backup" class="secondary-button" type="submit">Download backup</button>
+          <p class="form-note">Holds your keys and your contacts, with their verification, revocations and key history. It opens only with this passphrase.</p>
+        </form>
         <form id="restore-backup-form" class="vault-controls">
           <div class="passphrase-field">
             <label for="restore-file">Backup file to restore</label>
@@ -270,7 +278,8 @@ const rotateKeyForm = getElement<HTMLFormElement>("rotate-key-form");
 const rotateKeyButton = getElement<HTMLButtonElement>("rotate-key");
 const rotatePassphraseInput = getElement<HTMLInputElement>("rotate-passphrase");
 const extraRecipientsInput = getElement<HTMLInputElement>("extra-recipients");
-const downloadBackupButton = getElement<HTMLButtonElement>("download-backup");
+const downloadBackupForm = getElement<HTMLFormElement>("download-backup-form");
+const backupPassphraseInput = getElement<HTMLInputElement>("backup-passphrase");
 const restoreBackupForm = getElement<HTMLFormElement>("restore-backup-form");
 const restoreFileInput = getElement<HTMLInputElement>("restore-file");
 const restorePassphraseInput = getElement<HTMLInputElement>("restore-passphrase");
@@ -281,7 +290,7 @@ const importKeyTextInput = getElement<HTMLTextAreaElement>("import-key-text");
 const importKeyPassphraseInput = getElement<HTMLInputElement>("import-key-passphrase");
 const importVaultPassphraseInput = getElement<HTMLInputElement>("import-vault-passphrase");
 const backupControls = [
-  downloadBackupButton, restoreFileInput, restorePassphraseInput, getElement<HTMLButtonElement>("restore-backup"),
+  backupPassphraseInput, getElement<HTMLButtonElement>("download-backup"), restoreFileInput, restorePassphraseInput, getElement<HTMLButtonElement>("restore-backup"),
   exportPassphraseInput, getElement<HTMLButtonElement>("export-key"),
   importKeyTextInput, importKeyPassphraseInput, importVaultPassphraseInput, getElement<HTMLButtonElement>("import-key")
 ];
@@ -368,14 +377,26 @@ replaceVaultForm.addEventListener("submit", async (event) => {
   await createAndSaveVault(replaceNameInput, replaceEmailInput, newVaultPassphraseInput);
 });
 
-downloadBackupButton.addEventListener("click", async () => {
+downloadBackupForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (isBusy || !storageReady) return;
+  let wrongPassphrase = false;
   await runOperation("Preparing backup...", async () => {
     const vault = await loadIdentityVault();
     if (vault === undefined) throw new Error("No saved identity was found in this browser.");
-    const backup = createIdentityBackup(vault as IdentityVault);
+    const { damaged, ...contacts } = await contactController.backups.exportBackup();
+    let backup: string;
+    try {
+      backup = await createIdentityBackup(vault, backupPassphraseInput.value, contacts);
+    } catch (error) {
+      wrongPassphrase = error instanceof IdentityVaultUnlockError;
+      throw error;
+    }
     downloadText(`gmail-e2ee-backup-${(vault as IdentityVault).fingerprint.slice(-8)}.json`, backup, "application/json");
-    setStatus("Backup downloaded. It opens only with your vault passphrase, so keep both.");
+    setStatus(`Backup downloaded with your identity and ${countContacts(contacts.contacts.length)}. It opens only with your vault passphrase, so keep both.` +
+      (damaged ? ` Left out because damaged: ${countContacts(damaged)}.` : ""));
   });
+  if (wrongPassphrase) showPassphraseProblem(backupPassphraseInput, "This passphrase does not open your vault. No backup was made.");
 });
 
 restoreBackupForm.addEventListener("submit", async (event) => {
@@ -388,9 +409,49 @@ restoreBackupForm.addEventListener("submit", async (event) => {
     const attempt = await getSessionBridge().beginUnlock();
     // The backup must open with its passphrase before it may replace anything.
     const restored = await restoreIdentityBackup(await file.text(), restorePassphraseInput.value);
-    await storeAndActivate(restored, replaces, attempt);
+    let contacts: PreparedRestore | undefined;
+    let unreadable = 0;
+    try {
+      if (restored.contacts !== undefined) {
+        const backup = await readContactBackup(restored.contacts);
+        unreadable = backup.unreadable;
+        contacts = await contactController.backups.prepareRestore(backup);
+        const { added, withdrawn } = contacts.plan;
+        if ((added.length || withdrawn.length) &&
+            !await confirmAction("Restore contacts too?", describeContactRestore(contacts.plan, restored.exportedAt!), "Restore")) {
+          releaseIdentity(restored.identity);
+          setStatus("Nothing was restored.");
+          return;
+        }
+      }
+    } catch (error) {
+      releaseIdentity(restored.identity);
+      throw error;
+    }
+    let contactResult = "";
+    const restoreContacts = async () => {
+      if (!contacts) {
+        contactResult = "This older backup holds no contacts, so the contacts saved here were not changed.";
+        return;
+      }
+      try {
+        await contactController.backups.restore(contacts);
+        contactResult = summarizeContactRestore(contacts.plan, unreadable);
+      } catch (error) {
+        contactResult = `The contacts were not restored: ${formatError(error)} Restore the backup again to add them.`;
+      }
+    };
+    try {
+      await storeAndActivate(restored, replaces, attempt, restoreContacts);
+    } catch (error) {
+      // Set only once the identity is saved, so a lock at that moment does not hide what happened to the contacts.
+      if (!contactResult) throw error;
+      await contactController.refresh();
+      throw new Error(`${formatError(error)} ${contactResult}`);
+    }
     restoreFileInput.value = "";
-    setStatus("Backup restored and unlocked.");
+    await contactController.refresh();
+    setStatus(`Backup restored and unlocked. ${contactResult}`);
     focusVaultControl();
   });
 });
@@ -665,14 +726,20 @@ async function createAndSaveVault(name: HTMLInputElement, email: HTMLInputElemen
   });
 }
 
-/** Saves a new vault over `replaces`, then shares its identity unless the user locked since `attempt`. */
+/**
+ * Saves a new vault over `replaces`, then shares its identity unless the user locked since
+ * `attempt`. `afterSaving` runs in between, and must not fail.
+ */
 async function storeAndActivate(
   { vault, identity }: { vault: IdentityVault; identity: UnlockedIdentity },
   replaces: unknown,
-  attempt: UnlockAttempt
+  attempt: UnlockAttempt,
+  afterSaving?: () => Promise<void>
 ): Promise<void> {
   try {
     await storeVault(vault, replaces);
+    // Before unlocking, so that a lock in another window cannot get in the way of it.
+    await afterSaving?.();
   } catch (error) {
     releaseIdentity(identity);
     throw error;
@@ -720,6 +787,39 @@ async function orRefreshSavedVault(write: Promise<void>): Promise<void> {
     savedVault = await loadIdentityVault().catch(() => savedVault);
     throw error;
   }
+}
+
+function countContacts(count: number): string {
+  return `${count} contact${count === 1 ? "" : "s"}`;
+}
+
+/** Names at most ten, so that the buttons below stay in reach. */
+function nameContacts(contacts: Contact[]): string {
+  const names = contacts.slice(0, 10).map(({ name, email }) => `${name} (${email})`);
+  if (contacts.length > names.length) names.push(`and ${contacts.length - names.length} more`);
+  return names.join(", ");
+}
+
+/** What the user agrees to. Every contact that will be trusted because of the backup is counted here. */
+function describeContactRestore({ added, withdrawn, different }: ContactRestorePlan, exportedAt: string): string {
+  const verified = added.filter((contact) => contact.key.status === "verified");
+  const others = added.filter((contact) => contact.key.status !== "verified");
+  return [
+    `This backup was made on ${new Date(exportedAt).toLocaleString()}.`,
+    verified.length && `These contacts will be added and trusted as verified: ${nameContacts(verified)}. Cancel if you have stopped trusting any of them since.`,
+    others.length && `Added without verification: ${nameContacts(others)}.`,
+    withdrawn.length && `No longer trusted as before, because of what the backup knows: ${nameContacts(withdrawn)}.`,
+    different.length && `Different in the backup, and kept as saved here: ${nameContacts(different)}.`
+  ].filter(Boolean).join("\n\n");
+}
+
+function summarizeContactRestore({ added, withdrawn, different }: ContactRestorePlan, unreadable: number): string {
+  return [
+    `${countContacts(added.length)} added.`,
+    withdrawn.length && `Trust reduced for ${nameContacts(withdrawn)}.`,
+    different.length && `Different in the backup, and kept as saved here: ${nameContacts(different)}.`,
+    unreadable && `Left out because damaged: ${countContacts(unreadable)}.`
+  ].filter(Boolean).join(" ");
 }
 
 function confirmVaultAction(action: "replace" | "delete"): Promise<boolean> {
@@ -842,7 +942,7 @@ function renderControls(): void {
   generateKeysButton.disabled = isBusy;
   deleteVaultButton.hidden = !view.canDeleteVault;
   deleteVaultButton.disabled = isBusy || !storageReady;
-  downloadBackupButton.hidden = savedVault === undefined;
+  downloadBackupForm.hidden = savedVault === undefined;
   exportKeyForm.hidden = !session.identity;
   for (const control of backupControls) control.disabled = isBusy || !storageReady;
   changePassphraseForm.hidden = !view.canChangePassphrase;

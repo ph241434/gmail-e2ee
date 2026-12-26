@@ -40,6 +40,7 @@ The two frames are cross-origin to Gmail, so the page cannot read their contents
 ## Storage
 
 - **Identity vault, contacts and the record of verified messages**: IndexedDB under the extension origin, unchanged from the web app. Extension pages share it; the Gmail page and content script cannot reach it.
+- **Backups**: one file, made only in the key manager, that seals the vault and the contacts together under the vault passphrase. The record of verified messages is left out. Restoring checks everything first, then saves the vault, and then the contacts in one transaction that is refused if they changed since the user was asked.
 - **Unlocked identity**: `chrome.storage.session`. Chrome keeps this area in memory only, clears it when the browser closes, and with the `TRUSTED_CONTEXTS` access level (set explicitly by the background worker) hides it from content scripts. Manifest V3 background workers are stopped after a short idle time, so the unlocked key cannot simply live in a worker variable.
 - **Auto-lock**: when an identity is unlocked the background worker sets an alarm; when it fires, the session entry is removed and every open frame and page drops its key and clears any plaintext on screen. Alarms can be late, so the time limit is also applied whenever the key is loaded, and every open extension page checks it every 30 seconds.
 

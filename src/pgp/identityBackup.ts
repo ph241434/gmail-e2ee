@@ -1,9 +1,19 @@
 import * as openpgp from "openpgp";
+import type { ContactBackup } from "../contacts/contactBackup";
+import { base64ToArrayBuffer, bytesToBase64, bytesToText, textToBytes } from "../crypto/encoding";
 import {
+  AES_GCM_IV_LENGTH_BYTES,
+  deriveSealingKey,
   IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH,
+  IDENTITY_VAULT_PBKDF2_ITERATIONS,
+  IdentityVaultUnlockError,
+  PBKDF2_SALT_LENGTH_BYTES,
+  randomBytes,
+  releaseIdentity,
   rotationDetails,
   sealIdentity,
   unlockIdentityVault,
+  validatePassphrase,
   validateVault,
   type IdentityVault,
   type UnlockedIdentity
@@ -11,17 +21,41 @@ import {
 import { describePublicKey, OPENPGP_CONFIG } from "./keys";
 
 export const IDENTITY_BACKUP_TYPE = "gmail-e2ee-identity-backup";
-export const IDENTITY_BACKUP_VERSION = 1;
-/** A backup holds one sealed vault. Checked when creating one too, so none is made that cannot be restored. */
-export const MAX_BACKUP_LENGTH = 5_000_000;
+/** Version 1 held the sealed vault alone, with no contacts. It can still be restored, but is no longer made. */
+export const IDENTITY_BACKUP_VERSION = 2;
+/** Checked when creating a backup too, so none is made that cannot be restored. */
+export const MAX_BACKUP_LENGTH = 50_000_000;
 /** Keeps an imported key, sealed and backed up, well inside the backup limit. */
 const MAX_IMPORTED_KEY_LENGTH = 1_000_000;
 
+/**
+ * The vault and the contacts are sealed together. Nothing about the contacts can be read or
+ * changed without the passphrase, and they cannot be cut out to make the file pass for a
+ * version 1 backup, because the vault cannot be reached separately either.
+ */
 export interface IdentityBackup {
   type: typeof IDENTITY_BACKUP_TYPE;
   version: typeof IDENTITY_BACKUP_VERSION;
+  kdf: { name: "PBKDF2"; hash: "SHA-256"; iterations: typeof IDENTITY_VAULT_PBKDF2_ITERATIONS; salt: string };
+  wrapping: { name: "AES-GCM"; keyLength: 256 };
+  iv: string;
+  /** Base64 of the encrypted BackupContent. */
+  sealed: string;
+}
+
+interface BackupContent {
   exportedAt: string;
   vault: IdentityVault;
+  contacts: ContactBackup;
+}
+
+export interface RestoredBackup {
+  vault: IdentityVault;
+  identity: UnlockedIdentity;
+  /** As found in the backup, for readContactBackup to check. Undefined for a version 1 backup, which has none. */
+  contacts: unknown;
+  /** When the backup was made. Undefined for a version 1 backup, whose date is not protected. */
+  exportedAt?: string;
 }
 
 export class IdentityBackupError extends Error {
@@ -32,18 +66,27 @@ export class IdentityBackupError extends Error {
 }
 
 /**
- * A backup is the sealed vault itself, so it is exactly as strong as the vault
- * passphrase and can be stored anywhere that passphrase would survive.
+ * Seals the vault and the contacts under the vault's own passphrase, which must open the
+ * vault first, so a mistyped one cannot produce a backup that nobody can open.
  */
-export function createIdentityBackup(vault: IdentityVault): string {
+export async function createIdentityBackup(candidate: unknown, passphrase: string, contacts: ContactBackup): Promise<string> {
+  releaseIdentity(await unlockIdentityVault(candidate, passphrase));
+  const content: BackupContent = { exportedAt: new Date().toISOString(), vault: validateVault(candidate), contacts };
+  const salt = randomBytes(PBKDF2_SALT_LENGTH_BYTES);
+  const iv = randomBytes(AES_GCM_IV_LENGTH_BYTES);
+  const sealed = await crypto.subtle.encrypt(
+    backupParameters(iv), await deriveSealingKey(passphrase, salt), textToBytes(JSON.stringify(content))
+  );
   const backup: IdentityBackup = {
     type: IDENTITY_BACKUP_TYPE,
     version: IDENTITY_BACKUP_VERSION,
-    exportedAt: new Date().toISOString(),
-    vault: validateVault(vault)
+    kdf: { name: "PBKDF2", hash: "SHA-256", iterations: IDENTITY_VAULT_PBKDF2_ITERATIONS, salt: bytesToBase64(salt) },
+    wrapping: { name: "AES-GCM", keyLength: 256 },
+    iv: bytesToBase64(iv),
+    sealed: bytesToBase64(sealed)
   };
   const text = JSON.stringify(backup, null, 2);
-  if (text.length > MAX_BACKUP_LENGTH) throw new IdentityBackupError("This identity is too large to back up.");
+  if (text.length > MAX_BACKUP_LENGTH) throw new IdentityBackupError("Your identity and contacts are too large to back up.");
   return text;
 }
 
@@ -51,10 +94,7 @@ export function createIdentityBackup(vault: IdentityVault): string {
  * Opens a backup with its passphrase before anything is saved, so a damaged file or a
  * wrong passphrase can never replace a working vault. The vault is returned as stored.
  */
-export async function restoreIdentityBackup(
-  text: string,
-  passphrase: string
-): Promise<{ vault: IdentityVault; identity: UnlockedIdentity }> {
+export async function restoreIdentityBackup(text: string, passphrase: string): Promise<RestoredBackup> {
   if (text.length > MAX_BACKUP_LENGTH) throw new IdentityBackupError("This file is too large to be an identity backup.");
   let parsed: unknown;
   try {
@@ -65,19 +105,65 @@ export async function restoreIdentityBackup(
   if (!isRecord(parsed) || parsed.type !== IDENTITY_BACKUP_TYPE) {
     throw new IdentityBackupError("This file is not an identity backup.");
   }
-  if (parsed.version !== IDENTITY_BACKUP_VERSION) {
+  if (parsed.version !== 1 && parsed.version !== IDENTITY_BACKUP_VERSION) {
     throw new IdentityBackupError("This backup was made by a newer version and cannot be restored here.");
   }
+  const content = parsed.version === 1 ? { vault: parsed.vault } : await openBackup(parsed, passphrase);
   let vault: IdentityVault;
   try {
-    vault = validateVault(parsed.vault);
+    vault = validateVault(content.vault);
   } catch {
     throw new IdentityBackupError("This backup is damaged or incomplete.");
   }
   // unlockIdentityVault reports a wrong passphrase and a tampered vault identically.
   const identity = await unlockIdentityVault(vault, passphrase);
-  // Stored from the parsed key, so nothing else in the file's key text is carried over.
-  return { vault: { ...vault, publicKeyArmored: identity.publicKey.armoredKey }, identity };
+  return {
+    // Stored from the parsed key, so nothing else in the file's key text is carried over.
+    vault: { ...vault, publicKeyArmored: identity.publicKey.armoredKey }, identity,
+    contacts: content.contacts,
+    ...(content.exportedAt ? { exportedAt: content.exportedAt } : {})
+  };
+}
+
+/** Decrypts a version 2 backup. A wrong passphrase and a changed file fail identically. */
+async function openBackup(
+  { kdf, wrapping, iv, sealed }: Record<string, unknown>,
+  passphrase: string
+): Promise<{ vault: unknown; contacts?: unknown; exportedAt?: string }> {
+  let salt: ArrayBuffer;
+  let ivBytes: ArrayBuffer;
+  let ciphertext: ArrayBuffer;
+  try {
+    if (!isRecord(kdf) || kdf.name !== "PBKDF2" || kdf.hash !== "SHA-256" ||
+        kdf.iterations !== IDENTITY_VAULT_PBKDF2_ITERATIONS || typeof kdf.salt !== "string" ||
+        !isRecord(wrapping) || wrapping.name !== "AES-GCM" || wrapping.keyLength !== 256 ||
+        typeof iv !== "string" || typeof sealed !== "string") throw new Error("Unsupported backup format.");
+    [salt, ivBytes, ciphertext] = [kdf.salt, iv, sealed].map(base64ToArrayBuffer);
+    if (salt.byteLength !== PBKDF2_SALT_LENGTH_BYTES || ivBytes.byteLength !== AES_GCM_IV_LENGTH_BYTES) {
+      throw new Error("Backup binary fields have invalid lengths.");
+    }
+  } catch {
+    throw new IdentityBackupError("This backup is damaged or incomplete.");
+  }
+  let plaintext: ArrayBuffer;
+  try {
+    validatePassphrase(passphrase);
+    plaintext = await crypto.subtle.decrypt(
+      backupParameters(new Uint8Array(ivBytes)), await deriveSealingKey(passphrase, new Uint8Array(salt)), ciphertext
+    );
+  } catch {
+    throw new IdentityVaultUnlockError();
+  }
+  const content: unknown = JSON.parse(bytesToText(plaintext));
+  if (!isRecord(content) || !isRecord(content.contacts) ||
+      typeof content.exportedAt !== "string" || Number.isNaN(Date.parse(content.exportedAt))) {
+    throw new IdentityBackupError("This backup is damaged or incomplete.");
+  }
+  return { vault: content.vault, contacts: content.contacts, exportedAt: content.exportedAt };
+}
+
+function backupParameters(iv: Uint8Array<ArrayBuffer>): AesGcmParams {
+  return { name: "AES-GCM", iv, additionalData: textToBytes(`${IDENTITY_BACKUP_TYPE}\nversion:${IDENTITY_BACKUP_VERSION}`) };
 }
 
 /**

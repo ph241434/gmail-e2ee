@@ -54,7 +54,7 @@ Each step is its own reviewable change with all tests passing.
 3. **Put vault storage and sessions behind interfaces.**
 4. **Move the core**, and add the test that keeps platform code out of it.
 5. **Move the extension.** Repeat the Gmail check by hand.
-6. **Add a contact backup**, sealed like the identity backup.
+6. **Move the contact backup with the core.** It was added before Phase 6: backups now hold contacts too, as [version 2](SECURITY-REMEDIATION.md#contacts-in-backups), and version 1 files still restore.
 
 Database names, the vault format and the backup format stay unchanged throughout. If a format must change later, the old one stays readable and nothing is converted without asking.
 
@@ -63,7 +63,7 @@ Database names, the vault format and the backup format stay unchanged throughout
 | Risk | Handling |
 | --- | --- |
 | **Moving folders could hide your vault.** Chrome derives the ID of an extension loaded from a folder from that folder's path, and saved data belongs to the ID. Moving `dist-extension` or renaming the repository folder would make the extension look empty | Download a backup before Phase 6. Then either keep the folder in place or fix the ID in the manifest. Fixing it changes the ID once, so it needs a restore |
-| **A desktop app cannot read the extension's storage** | The identity moves by backup file, which already works. Contacts are not in that file, hence step 6 |
+| **A desktop app cannot read the extension's storage** | The identity and contacts move by backup file. The record of verified messages does not |
 | **Trust rules change by accident while moving** | The tests move first, and moves are separate from changes in behaviour |
 | **Open pull requests conflict with moved files** | Merge #4 to #9 and the hardening branch before step 4 |
 

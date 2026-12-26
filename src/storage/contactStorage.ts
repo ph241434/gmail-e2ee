@@ -14,6 +14,7 @@ import {
   type Contact,
   type ContactTrustStatus
 } from "../contacts/contact";
+import { planContactRestore, type ContactBackup, type ContactRestorePlan } from "../contacts/contactBackup";
 import { describeUnusableKey, mergePublicKeys, readRevocation, type ParsedPublicKey, type Revocation } from "../pgp/keys";
 
 // Version 2 contacts hold OpenPGP keys; the RSA prototype's "gmail-e2ee-contacts" database is left untouched.
@@ -58,6 +59,12 @@ export class ContactConflictError extends ContactError {
   }
 }
 
+/** A plan for restoring contacts, tied to what was saved when it was made. */
+export interface PreparedRestore {
+  plan: ContactRestorePlan;
+  basis: string;
+}
+
 /** A saved record that fails its checks. Nothing in it is trusted; the label only helps the user recognise it. */
 export interface DamagedContact {
   id: string;
@@ -70,6 +77,26 @@ function withoutVerification(status: ContactTrustStatus): ContactTrustStatus {
 
 async function readContact(record: unknown, revoked: ReadonlySet<string>): Promise<Contact> {
   return validateContactKeyMaterial(withRevocations(parseContact(record), revoked));
+}
+
+/** Separates the records that pass their checks from those that do not. */
+async function sortReadable(records: unknown[], revoked: ReadonlySet<string>): Promise<{ contacts: Contact[]; damaged: unknown[] }> {
+  const contacts: Contact[] = [];
+  const damaged: unknown[] = [];
+  await Promise.all(records.map(async (record) => {
+    try {
+      contacts.push(await readContact(record, revoked));
+    } catch {
+      damaged.push(record);
+    }
+  }));
+  contacts.sort((left, right) => left.name.localeCompare(right.name) || left.email.localeCompare(right.email));
+  return { contacts, damaged };
+}
+
+/** Both stores return their records in key order, so equal content always gives equal text. */
+function describeBasis(records: unknown[], revoked: IDBValidKey[]): string {
+  return JSON.stringify([records, revoked]);
 }
 
 export class ContactStore {
@@ -88,19 +115,79 @@ export class ContactStore {
    * reading mail from everyone else.
    */
   async listReadable(): Promise<{ contacts: Contact[]; damaged: DamagedContact[] }> {
-    const { result: records, revoked } = await this.read<unknown[]>((store) => store.getAll());
-    const contacts: Contact[] = [];
-    const damaged: DamagedContact[] = [];
-    await Promise.all(records.map(async (record) => {
-      try {
-        contacts.push(await readContact(record, revoked));
-      } catch {
+    const { result, revoked } = await this.read<unknown[]>((store) => store.getAll());
+    const { contacts, damaged } = await sortReadable(result, revoked);
+    return {
+      contacts,
+      damaged: damaged.map((record) => {
         const { id, email } = record as { id: string; email?: unknown };
-        damaged.push({ id, label: typeof email === "string" && email ? email.slice(0, 254) : "unknown address" });
-      }
-    }));
-    contacts.sort((left, right) => left.name.localeCompare(right.name) || left.email.localeCompare(right.email));
-    return { contacts, damaged };
+        return { id, label: typeof email === "string" && email ? email.slice(0, 254) : "unknown address" };
+      })
+    };
+  }
+
+  /** Everything a backup keeps about contacts, read in one step, and how many damaged records it leaves out. */
+  async exportBackup(): Promise<ContactBackup & { damaged: number }> {
+    const { contacts, damaged, revoked } = await this.readSaved();
+    return { contacts, revoked, damaged: damaged.length };
+  }
+
+  /** Works out what restoring would change. Saves nothing. */
+  async prepareRestore(backup: ContactBackup): Promise<PreparedRestore> {
+    const { basis, ...saved } = await this.readSaved();
+    return { basis, plan: await planContactRestore(backup, saved, new Date().toISOString()) };
+  }
+
+  /**
+   * Saves a prepared restore as a whole or not at all. Refuses if anything saved here has
+   * changed since it was prepared, so it can neither overwrite a newer decision nor add
+   * something the user was not asked about.
+   */
+  async restore({ plan, basis }: PreparedRestore): Promise<void> {
+    const database = await this.open();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction([STORE_NAME, REVOKED_STORE_NAME], "readwrite");
+        const store = transaction.objectStore(STORE_NAME);
+        const revokedStore = transaction.objectStore(REVOKED_STORE_NAME);
+        let failure: Error | undefined;
+        const records = store.getAll();
+        const revoked = revokedStore.getAllKeys();
+        // Requests in one transaction finish in order, so the contacts have been read by now.
+        revoked.onsuccess = () => {
+          try {
+            if (describeBasis(records.result, revoked.result) !== basis) {
+              throw new ContactError("Saved contacts changed in another window meanwhile.");
+            }
+            for (const contact of [...plan.withdrawn, ...plan.added]) store.put(parseContact(contact));
+            const known = new Set(revoked.result);
+            for (const fingerprint of plan.revoked) {
+              if (!known.has(fingerprint)) revokedStore.put({ recordedAt: new Date().toISOString() }, fingerprint);
+            }
+          } catch (error) {
+            failure = error instanceof Error ? error : undefined;
+            transaction.abort();
+          }
+        };
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(failure ?? new ContactError("Unable to save the contacts."));
+      });
+    } finally {
+      database.close();
+    }
+    this.onChanged?.();
+  }
+
+  private async readSaved() {
+    const { result: records, revoked } = await this.read<unknown[]>((store) => store.getAll());
+    const { contacts, damaged } = await sortReadable(records, revoked);
+    return {
+      contacts, revoked: [...revoked], basis: describeBasis(records, [...revoked]),
+      damaged: damaged.map((record) => {
+        const { id, email, key } = record as { id: string; email?: unknown; key?: { fingerprint?: unknown } | null };
+        return { id, email, fingerprint: key?.fingerprint };
+      })
+    };
   }
 
   /** Deletes a record that fails its checks. Refuses if the record turns out to be readable. */
