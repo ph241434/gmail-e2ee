@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { composeFrame, createIdentity, expect, openMail, test, viewerFrame, writeMessage } from "./fixtures";
+import { composeEncrypted, composeFrame, createIdentity, expect, openMail, test, viewerFrame, writeMessage } from "./fixtures";
 
 // Layout problems found when the extension was first run in real Gmail. The stand-in page
 // copies the two Gmail traits behind them: a fixed-height message area that clips its
@@ -282,4 +282,31 @@ test("a pinned bar that covers nothing, or a menu on top for a moment, does not 
   });
   await mail.waitForTimeout(500);
   expect((await iframeBox(mail, "compose")).height).toBe(full);
+});
+
+test("the reader panel keeps its height when its width changes, and scrolls instead", async ({ context, extensionId }) => {
+  const me = "pavel@example.test";
+  await createIdentity(context, extensionId, "Pavel Test", me);
+  const mail = await openMail(context, me, [me]);
+  // The same length, but words that wrap differently.
+  const texts = ["mmmm iiii ".repeat(20).trim(), "i m ".repeat(50).slice(0, 199)];
+  for (const [index, text] of texts.entries()) {
+    await composeEncrypted(mail, text);
+    await mail.locator("#send").click();
+    await expect(viewerFrame(mail, index).locator("#viewer-text")).toHaveText(text);
+  }
+  const heights = await mail.evaluate(async () => {
+    const seen = new Set<string>();
+    for (const frame of document.querySelectorAll<HTMLIFrameElement>('[data-gmail-e2ee="viewer"] iframe')) {
+      for (const width of [600, 320, 180, 90]) {
+        frame.style.width = `${width}px`;
+        await new Promise((done) => setTimeout(done, 150));
+        seen.add(frame.style.height);
+      }
+    }
+    return [...seen];
+  });
+  expect(heights).toHaveLength(1);
+  const scrolls = await viewerFrame(mail).locator("html").evaluate((page) => page.scrollHeight > page.clientHeight);
+  expect(scrolls).toBe(true);
 });

@@ -52,7 +52,7 @@ Unlocking with the vault passphrase happens only in the popup or the key manager
 3. The frame accepts messages only from its parent window at `https://mail.google.com`.
 4. The frame decrypts with the identity's current and retired keys and requires a signature by a key in use now: the user's own, or a verified contact's. It records the hash of each message verified this way. A message signed only with a replaced key is refused with a security warning, unless that record shows this exact message was verified while the key was still current. It is then shown as an earlier message, not as a verified one. Dates are never considered. The rules are in `src/contacts/readMessage.ts`.
 5. It shows the text with `textContent` only, plus who signed it. If the signer's address differs from the address Gmail displayed, it says so.
-6. The frame reports only its height back to the page.
+6. The frame reports only its height back to the page. For a decrypted message or a reason not to show one, that height is one of a few fixed steps chosen from the length of the text alone, and longer text scrolls inside the frame.
 7. It repeats steps 4 and 5 when the identity is locked or unlocked, and when the key manager saves, verifies, unverifies or deletes a contact. The key manager signals that by writing a random marker, never contact data, to session storage.
 
 Unsigned messages, messages from unverified keys, tampered messages, and messages not addressed to the user show an explanation and no plaintext.
