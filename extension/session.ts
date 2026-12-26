@@ -114,9 +114,9 @@ export async function clearUnlockedIdentity(area: SessionArea = sessionArea()): 
 }
 
 /**
- * Saves a change to the vault and locks every page, unless the identity was locked since
- * `attempt`. A lock that lands while `commit` is already saving changes nothing: every
- * page ends up locked either way.
+ * Saves a change to the vault and then locks every page, unless the identity was locked since
+ * `attempt`. A lock that lands while `commit` is already saving does not stop the save, and
+ * still locks. If the locking itself fails, this rejects although the change is saved.
  */
 export function commitAndLock(
   attempt: UnlockAttempt,

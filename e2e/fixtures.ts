@@ -145,6 +145,78 @@ export async function composeEncrypted(page: Page, text: string): Promise<string
   return (await page.locator("#body").innerText()).trim();
 }
 
+type Held = Window & { working?: number; letGo?: () => void };
+
+/**
+ * Counts what the page has asked of the browser and not got back yet: cryptography, saved
+ * data, the shared lock state, and turns. Runs inside the page, before anything is held.
+ */
+export function countWork(): void {
+  const page = window as Held;
+  if (page.working !== undefined) return;
+  page.working = 0;
+  const begin = () => { page.working! += 1; };
+  const end = () => { page.working! -= 1; };
+  const count = (owner: object, names: string[]) => {
+    const methods = owner as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    for (const name of names) {
+      const original = methods[name];
+      methods[name] = async function (...args) {
+        begin();
+        try {
+          return await original.apply(this, args);
+        } finally {
+          end();
+        }
+      };
+    }
+  };
+  count(SubtleCrypto.prototype, [
+    "importKey", "exportKey", "deriveKey", "deriveBits", "digest", "sign", "verify", "encrypt", "decrypt", "wrapKey", "unwrapKey"
+  ]);
+  count(chrome.storage.session, ["get", "set", "remove"]);
+  count(LockManager.prototype, ["request"]);
+  const open = IDBFactory.prototype.open;
+  IDBFactory.prototype.open = function (...args) {
+    const request = open.apply(this, args);
+    begin();
+    for (const outcome of ["success", "error"]) request.addEventListener(outcome, end);
+    return request;
+  };
+  const transaction = IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction = function (...args) {
+    const started = transaction.apply(this, args);
+    begin();
+    for (const outcome of ["complete", "abort"]) started.addEventListener(outcome, end);
+    return started;
+  };
+}
+
+/**
+ * Lets a held step carry on, and returns once everything it set off is finished, however
+ * long that takes. Only then does an unchanged page prove that the step did no damage. If
+ * the damage is that the panel closes, this fails, and the test with it.
+ */
+export async function letGo(view: Page | FrameLocator): Promise<void> {
+  const body = view.locator("body");
+  const inFrame = await body.evaluate(async () => {
+    const page = window as Held;
+    if (page.working === undefined) throw new Error("countWork has to run before a step is held.");
+    page.letGo!();
+    // The page's own code runs to its end before a timer does, so a step that goes on has asked
+    // for the next thing by then. Looked at a few times, in case it had to wait for its turn.
+    for (let idle = 0; idle < 5; idle = page.working ? 0 : idle + 1) await new Promise((done) => setTimeout(done, 20));
+    if (parent === window) return false;
+    parent.postMessage({ type: "test:finished" }, "*");
+    return true;
+  });
+  // Messages arrive in order, so by now the page around the panel has handled anything sent before.
+  if (inFrame) {
+    await expect.poll(() => body.page().evaluate(() =>
+      (window as unknown as { pageSaw: { messages: string[] } }).pageSaw.messages.some((message) => message.includes("test:finished")))).toBe(true);
+  }
+}
+
 /** Everything the page itself could observe: window messages and what appeared in its compose box. */
 export async function everythingThePageSaw(page: Page): Promise<string> {
   return page.evaluate(() => JSON.stringify((window as unknown as { pageSaw: unknown }).pageSaw) + document.body.innerText);

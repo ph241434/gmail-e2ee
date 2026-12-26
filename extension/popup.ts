@@ -26,15 +26,24 @@ const unlockButton = element<HTMLButtonElement>("unlock");
 const lockButton = element<HTMLButtonElement>("lock");
 const keyManagerButton = element<HTMLButtonElement>("open-key-manager");
 
+type Mode = "unlocked" | "locked" | "setup";
+
 let busy = false;
 let renderCount = 0;
+/** The lock state the message goes with, or undefined until the next render finds out. */
+let messageMode: Mode | undefined;
+
+function say(text: string, mode?: Mode): void {
+  message.textContent = text;
+  messageMode = mode;
+}
 
 unlockForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy) return;
   busy = true;
   unlockButton.disabled = true;
-  message.textContent = "Unlocking...";
+  say("Unlocking...");
   let identity: UnlockedIdentity | undefined;
   try {
     const attempt = await beginUnlock();
@@ -45,9 +54,9 @@ unlockForm.addEventListener("submit", async (event) => {
     await publishUnlockedIdentity(identity, attempt, async () => {
       if (!isSameVault(vault, await loadIdentityVault())) throw new IdentityVaultConflictError();
     });
-    message.textContent = "Unlocked.";
+    say("Unlocked.", "unlocked");
   } catch (error) {
-    message.textContent = error instanceof Error ? error.message : "Unable to unlock.";
+    say(error instanceof Error ? error.message : "Unable to unlock.");
   } finally {
     // The shared copy lives in session storage; this page does not need its own.
     releaseIdentity(identity);
@@ -60,7 +69,7 @@ unlockForm.addEventListener("submit", async (event) => {
 
 lockButton.addEventListener("click", async () => {
   await clearUnlockedIdentity();
-  message.textContent = "Locked.";
+  say("Locked.", "locked");
   await render();
 });
 
@@ -76,16 +85,22 @@ async function render(): Promise<void> {
     identity = await loadUnlockedIdentity();
     vaultExists = (await loadIdentityVault()) !== undefined;
   } catch (error) {
-    message.textContent = error instanceof Error ? error.message : "Storage is unavailable.";
+    say(error instanceof Error ? error.message : "Storage is unavailable.");
   }
   // A lock or unlock that happened meanwhile has its own, newer call.
   if (current !== renderCount) {
     releaseIdentity(identity);
     return;
   }
-  const mode = identity ? "unlocked" : vaultExists ? "locked" : "setup";
+  const mode: Mode = identity ? "unlocked" : vaultExists ? "locked" : "setup";
   lockStatus.textContent = { unlocked: "Unlocked", locked: "Locked", setup: "No saved identity" }[mode];
   lockStatus.dataset.mode = mode;
+  // This page can stay open as a window of its own. Once another window locks or unlocks,
+  // the last message here is out of date and would contradict the state shown above.
+  if (!busy) {
+    messageMode ??= mode;
+    if (messageMode !== mode) say("", mode);
+  }
   identitySummary.hidden = !identity;
   if (identity) {
     const user = identity.publicKey.primaryUser;
