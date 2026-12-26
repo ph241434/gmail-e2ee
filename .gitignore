@@ -36,3 +36,14 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Local Claude Code settings
+.claude/
+
+# Built Chrome extension
+dist-extension/
+
+# Playwright output
+test-results/
+playwright-report/
+dist-extension-e2e/
