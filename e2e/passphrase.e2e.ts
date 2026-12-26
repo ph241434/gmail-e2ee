@@ -125,7 +125,7 @@ test("every passphrase field in the key manager is covered, and clearing the fie
     return input.id;
   }));
   expect(fields).toEqual([
-    "vault-passphrase", "current-passphrase", "changed-passphrase", "confirm-passphrase", "rotate-passphrase", "new-vault-passphrase", "restore-passphrase", "export-passphrase", "import-vault-passphrase"
+    "vault-passphrase", "current-passphrase", "changed-passphrase", "confirm-passphrase", "rotate-passphrase", "new-vault-passphrase", "backup-passphrase", "restore-passphrase", "export-passphrase", "import-vault-passphrase"
   ]);
   for (const id of fields) await expect(manager.locator(`#${id}`)).toHaveAccessibleDescription("Enter the passphrase.");
   await manager.locator("#vault-action").click();

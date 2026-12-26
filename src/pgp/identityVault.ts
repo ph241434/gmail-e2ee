@@ -19,8 +19,8 @@ export const IDENTITY_VAULT_MAX_PASSPHRASE_LENGTH = 1_024;
 /** Retired keys are kept to read old mail. The cap bounds vault size; reaching it is never silent. */
 export const IDENTITY_VAULT_MAX_RETIRED_KEYS = 20;
 
-const PBKDF2_SALT_LENGTH_BYTES = 16;
-const AES_GCM_IV_LENGTH_BYTES = 12;
+export const PBKDF2_SALT_LENGTH_BYTES = 16;
+export const AES_GCM_IV_LENGTH_BYTES = 12;
 
 /**
  * The secret keys are stored as unencrypted OpenPGP packets sealed by our own
@@ -270,7 +270,7 @@ function clearPrivateKey(key: openpgp.PrivateKey): void {
   }
 }
 
-function validatePassphrase(passphrase: string): void {
+export function validatePassphrase(passphrase: string): void {
   if (passphrase.length < IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH) {
     throw new IdentityVaultPassphraseError(
       `Vault passphrase must contain at least ${IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH} characters.`
@@ -283,7 +283,8 @@ function validatePassphrase(passphrase: string): void {
   }
 }
 
-async function deriveSealingKey(passphrase: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+/** Shared with backups, so both rest on the same passphrase protection. */
+export async function deriveSealingKey(passphrase: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
   const passphraseKey = await crypto.subtle.importKey("raw", textToBytes(passphrase), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
     { name: "PBKDF2", hash: "SHA-256", iterations: IDENTITY_VAULT_PBKDF2_ITERATIONS, salt },
@@ -370,6 +371,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function randomBytes(length: number): Uint8Array<ArrayBuffer> {
+export function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(length));
 }

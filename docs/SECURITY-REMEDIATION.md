@@ -168,6 +168,32 @@ A forgotten passphrase still cannot be recovered. Whether to offer an optional w
 
 **The tests.** 21 unit tests are in `tests/changePassphrase.test.ts`. Of 10 browser tests, 4 are in `e2e/changePassphrase.e2e.ts` and 6 in `e2e/races.e2e.ts`. 24 parts of the feature were taken out one at a time, and 23 times a test failed. The other one is the first of two lock checks; the second, at the moment of saving, still stopped the change. The plain web page was tried once by script, also with two tabs.
 
+## Contacts in backups
+
+Added on 26 December 2026. Until then a backup held only the vault, so losing the browser profile lost every contact, verification and recorded revocation.
+
+**The file.** Backup version 2 seals the vault, the contacts and the fingerprints of all revoked keys as one block, with AES-256-GCM and a key derived from the vault passphrase as for the vault itself (PBKDF2, 600,000 iterations, a fresh salt and IV). Sealing them separately would have let someone cut the contacts out and pass the file off as version 1. Making a backup now asks for the passphrase, which must open the vault first.
+
+| Situation when restoring | Result |
+| --- | --- |
+| The contact is not here | Added with its verification and history, after the user is shown its name |
+| The contact is here, by ID, address or key | Kept as it is. The page names it if the backup differs |
+| The key is revoked, here or in the backup | Revoked, for current and replaced keys, even if the contact was deleted here |
+| The owner withdrew the address from the key, in either copy | Trust for that address ends |
+| Verification was withdrawn here | Stays withdrawn |
+| The backup shows the same contact later than its verification here, with that key no longer verified | The verification here is withdrawn |
+| The key was replaced here, and the backup has it as verified for another contact | Added without verification |
+| The same key or address belongs to a damaged record here | Not added. The damaged record stays, to be deleted by the user |
+| A contact changed in another window after the user agreed | No contact is saved, and the page says so. The identity is already restored by then |
+| Wrong passphrase, or a changed file | Refused. Nothing is saved |
+| A version 1 backup | The vault is restored, and contacts are left alone |
+
+**Why contacts here win.** Taking whichever version is newer would rest on the clocks of two computers, and could replace a key without the user comparing it. The one use of dates above can only take trust away.
+
+**Limits.** A verification withdrawn by deleting the contact leaves no trace here, so a restore can bring it back. The page therefore names every contact that will be trusted (at most ten, then a count) and asks first. An older backup of the user's own cannot be told from the latest one, except by the date shown. The record of verified messages is not included, so after a lost profile, mail signed only with a replaced key is refused, as described under [Policy for replaced keys](#policy-for-replaced-keys). Builds from before this change cannot open version 2 files. The size limit is now 50 million characters.
+
+**The tests.** Unit tests are in `tests/contactBackup.test.ts` and `tests/identityBackup.test.ts`, and browser tests in `e2e/contactBackup.e2e.ts`. The version 1 file they restore was made by the earlier code, with a disposable identity. 15 safeguards were taken out one at a time. Two were missed at first; with a test added for each, all 15 made a test fail. This feature has not been tried by hand or independently reviewed.
+
 ## Validation
 
 Run on 24 December 2026 on Windows 11. The final counts are for the finished code.
@@ -272,7 +298,7 @@ The screenshots do not show the old passphrase being refused after the change, o
 2. **GnuPG import is unreliable.** GnuPG 2.4.8 with libgcrypt 1.12.0, seen on Linux, sometimes rejects private keys exported by this app. The test skips itself there. It passes with the 2.4.7 used for this report.
 3. **Downgrading.** The contact database is now version 3, and older builds cannot open it. Once this build has run, do not go back to an older one.
 4. **Rotation publishes no revocation** for the user's own old key, so contacts learn of it only by hand.
-5. **Contacts, recorded revocations and the record of verified messages are not in backups,** and are stored without encryption or tamper protection.
+5. **Contacts, recorded revocations and the record of verified messages are stored in the browser without encryption or tamper protection.** Backups protect the first two, and do not hold the third.
 6. **Keys are bytes in JavaScript memory while unlocked.** Code running on the extension's origin could copy them.
 7. **Recipient detection depends on Gmail's markup,** as seen on 23 December 2026. Google can change it. The recipient list is shown for checking before anything is encrypted.
 8. **History is limited.** Only the latest 20 key changes of each contact are kept.
