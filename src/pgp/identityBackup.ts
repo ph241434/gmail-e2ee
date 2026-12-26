@@ -73,10 +73,13 @@ export class IdentityBackupError extends Error {
 export async function createIdentityBackup(candidate: unknown, passphrase: string, contacts: ContactBackup): Promise<string> {
   releaseIdentity(await unlockIdentityVault(candidate, passphrase));
   const content: BackupContent = { exportedAt: new Date().toISOString(), vault: validateVault(candidate), contacts };
+  const bytes = textToBytes(JSON.stringify(content));
+  // Base64 makes it a third longer, so this much cannot fit. Refused before the slow work of sealing it.
+  if (bytes.length * 4 / 3 > MAX_BACKUP_LENGTH) throw tooLarge();
   const salt = randomBytes(PBKDF2_SALT_LENGTH_BYTES);
   const iv = randomBytes(AES_GCM_IV_LENGTH_BYTES);
   const sealed = await crypto.subtle.encrypt(
-    backupParameters(iv), await deriveSealingKey(passphrase, salt), textToBytes(JSON.stringify(content))
+    backupParameters(iv), await deriveSealingKey(passphrase, salt), bytes
   );
   const backup: IdentityBackup = {
     type: IDENTITY_BACKUP_TYPE,
@@ -87,10 +90,12 @@ export async function createIdentityBackup(candidate: unknown, passphrase: strin
     sealed: bytesToBase64(sealed)
   };
   const text = JSON.stringify(backup, null, 2);
-  if (text.length > MAX_BACKUP_LENGTH) throw new IdentityBackupError("Your identity and contacts are too large to back up.");
+  if (text.length > MAX_BACKUP_LENGTH) throw tooLarge();
   await assertRestorable(text, passphrase, content);
   return text;
 }
+
+const tooLarge = () => new IdentityBackupError("Your identity and contacts are too large to back up.");
 
 async function assertRestorable(text: string, passphrase: string, { vault, contacts }: BackupContent): Promise<void> {
   try {
