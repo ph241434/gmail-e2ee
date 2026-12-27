@@ -15,6 +15,7 @@
           <input id="compose-recipients" type="text" spellcheck="false" autocomplete="off"
             title="Every address must be you or a verified contact" placeholder="alice@example.com, bob@example.com">
         </div>
+        <p id="compose-recipient-list" class="compose-recipient-list"></p>
         <label for="compose-text" class="visually-hidden">Message</label>
         <textarea id="compose-text" spellcheck="false" writingsuggestions="false" placeholder="Message (stays in this box until it is encrypted)"></textarea>
         <div id="compose-fallback" hidden>
@@ -25,8 +26,9 @@
         <div class="compose-actions">
           <ul id="compose-problems" class="frame-problems" role="alert" hidden></ul>
           <div class="button-row">
-            <button id="compose-encrypt" type="submit">Encrypt and insert</button>
+            <button id="compose-encrypt" type="submit" aria-describedby="compose-recipient-list">Encrypt and insert</button>
             <button id="compose-cancel" class="secondary-button" type="button">Cancel</button>
+            <span id="compose-recipient-count" class="compose-recipient-count"></span>
           </div>
         </div>
       </form>

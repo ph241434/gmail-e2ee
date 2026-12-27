@@ -65,13 +65,19 @@ describe("messages from the page to a frame", () => {
       .toEqual({ type: "gmail-e2ee:show", frameId: "f1", armored: CLEAN, claimedSender: undefined });
   });
 
-  test("keeps only string recipient hints, and only a bounded number", () => {
+  test("takes a bounded number of recipient hints, and none at all if one is not a plain address", () => {
     const many = Array.from({ length: MAX_RECIPIENT_HINTS + 20 }, (_, index) => `user${index}@example.test`);
-    const parsed = parsePageMessage({ type: "gmail-e2ee:compose", frameId: "f1", recipients: [7, null, ...many] }, "f1");
-    expect(parsed).toMatchObject({ type: "gmail-e2ee:compose" });
-    expect((parsed as { recipients: string[] }).recipients).toEqual(many.slice(0, MAX_RECIPIENT_HINTS));
-    expect(parsePageMessage({ type: "gmail-e2ee:compose", frameId: "f1", recipients: "a@example.test" }, "f1"))
-      .toEqual({ type: "gmail-e2ee:compose", frameId: "f1", recipients: [] });
+    const hints = (recipients: unknown) => parsePageMessage({ type: "gmail-e2ee:compose", frameId: "f1", recipients }, "f1");
+    expect(hints(many)).toEqual({ type: "gmail-e2ee:compose", frameId: "f1", recipients: many.slice(0, MAX_RECIPIENT_HINTS) });
+    // Each of these would look like one harmless address in a one-line field, or is no address.
+    for (const bad of [
+      `a@example.test${" ".repeat(200)},b@example.test`, "a@example.test\nb@example.test", "a@example.test;b@example.test",
+      "a@example.test ", "a@example.test <b@example.test>", '"a@example.test" <b@example.test>', "<b@example.test>",
+      "a@example.test\u00a0\u3000", `${"a".repeat(250)}@example.test`, "a", "", 7, null
+    ]) {
+      expect(hints(["first@example.test", bad]), String(bad).slice(0, 40)).toEqual({ type: "gmail-e2ee:compose", frameId: "f1", recipients: [] });
+    }
+    expect(hints("a@example.test")).toEqual({ type: "gmail-e2ee:compose", frameId: "f1", recipients: [] });
   });
 });
 
