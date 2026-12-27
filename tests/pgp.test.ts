@@ -82,7 +82,8 @@ describe("OpenPGP messages", () => {
     expect(armored).toMatch(/^-----BEGIN PGP MESSAGE-----/);
     await expect(decryptMessage(armored, alice, [pavel.toPublic()])).resolves.toEqual({
       text: "Meet me at 4 PM.",
-      signerFingerprint: pavel.getFingerprint().toUpperCase()
+      signerFingerprint: pavel.getFingerprint().toUpperCase(),
+      current: true
     });
   });
 

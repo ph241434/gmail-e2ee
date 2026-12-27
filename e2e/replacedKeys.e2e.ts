@@ -1,5 +1,5 @@
-// The policy for replaced keys, as the user meets it in Gmail and in the key manager. The rules
-// themselves are covered in tests/replacedKeys.test.ts.
+// The policy for replaced and outdated keys, as the user meets it in Gmail and in the key manager.
+// The rules themselves are covered in tests/replacedKeys.test.ts and tests/outdatedKeys.test.ts.
 import type { Page } from "@playwright/test";
 import * as openpgp from "openpgp";
 import {
@@ -109,6 +109,60 @@ test("the key manager refuses it too, also when the replaced key is loaded as an
   await decrypt(forged);
   await expect(status).toContainText("Security warning:");
   await expect(output).toHaveText("Decryption failed");
+});
+
+test("a backdated message signed with a subkey the contact no longer uses is refused everywhere", async ({ context, extensionId }) => {
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
+  const manager = await createIdentity(context, extensionId, "Pavel", ME);
+  const own = await openpgp.readKey({ armoredKey: await ownPublicKey(manager) });
+  // As other OpenPGP programs make them: a subkey signs, and the owner replaces it now and then.
+  const { privateKey: old } = await openpgp.generateKey({ userIDs: [ALICE], date: daysAgo(30), subkeys: [{ sign: true }, {}], format: "object" });
+  let updated = await openpgp.readPrivateKey({ binaryKey: old.write() });
+  for (const [index, subkey] of updated.subkeys.entries()) {
+    const flag = openpgp.enums.reasonForRevocation.keySuperseded;
+    updated.subkeys[index] = await (subkey as any).revoke(updated.keyPacket, { flag }, new Date(), openpgp.config);
+  }
+  for (const sign of [true, false]) updated = await updated.addSubkey({ sign });
+  const write = async (key: openpgp.PrivateKey, text: string, date?: Date) => openpgp.encrypt({
+    message: await openpgp.sign({ message: await openpgp.createMessage({ text }), signingKeys: key, date, format: "object" }), encryptionKeys: own
+  });
+  const [seen, forged] = await Promise.all([write(old, "read in time", daysAgo(1)), write(old, "pay the thief", daysAgo(10))]);
+
+  await addContact(manager, armorOf(old), { verify: true });
+  const mail = await openMail(context, ME);
+  await show(mail, ALICE.email, seen);
+  const earlier = viewerFrame(mail, 0);
+  await expect(earlier.locator("#viewer-status")).toHaveText(`Decrypted. Signed by Alice <${ALICE.email}> (verified contact).`);
+
+  // The same key with new subkeys: nothing to verify again, and the open message follows at once.
+  await manager.locator("#recipient-public-key").fill(armorOf(updated));
+  await manager.locator("#import-recipient-key").click();
+  await expect(earlier.locator("#viewer-status")).toContainText("Earlier message.");
+  await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified contact");
+  await expect(earlier.locator("#viewer-status")).toContainText("with a key that is no longer valid");
+  await expect(earlier.locator("#viewer-status")).toHaveAttribute("data-mode", "info");
+  await expect(earlier.locator("#viewer-text")).toHaveText("read in time");
+
+  await show(mail, ALICE.email, forged);
+  const refused = viewerFrame(mail, 1);
+  await expect(refused.locator("#viewer-status")).toHaveText("Not shown: signed with a key that is no longer valid.");
+  await expect(refused.locator("#viewer-status")).toHaveAttribute("data-mode", "error");
+  await expect(refused.locator("#viewer-warning")).toContainText("Security warning:");
+  await expect(refused.locator("#viewer-warning")).toContainText(`Alice <${ALICE.email}>`);
+  await expect(refused.locator("#viewer-text")).toBeHidden();
+  expect(await refused.locator("body").textContent()).not.toContain("pay the thief");
+  expect(await everythingThePageSaw(mail)).not.toContain("pay the thief");
+
+  await show(mail, ALICE.email, await write(updated, "from the new subkey"));
+  await expect(viewerFrame(mail, 2).locator("#viewer-status")).toHaveText(`Decrypted. Signed by Alice <${ALICE.email}> (verified contact).`);
+
+  await manager.locator("#package-details > summary").click();
+  await manager.locator("#sender-contact").selectOption({ index: 1 });
+  await expect(manager.locator("#sender-trust-status")).toHaveText("Verified contact");
+  await manager.locator("#encrypted-package").fill(forged);
+  await manager.locator("#decrypt").click();
+  await expect(manager.locator("#operation-status")).toContainText("Security warning:");
+  await expect(manager.locator("#decrypted-message")).toHaveText("Decryption failed");
 });
 
 test("mail the user sent stays readable after they replace their key, even if never opened before", async ({ context, extensionId }) => {

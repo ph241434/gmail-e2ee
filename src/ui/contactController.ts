@@ -309,7 +309,7 @@ export class ContactController {
     view.email.value = contact.email;
     view.keyText.value = contact.key.publicKeyArmored;
     this.setKey(slot, parsed.key, parsed.fingerprint);
-    // An expired key can still show who signed older mail, but nothing is encrypted to it.
+    // An expired key can still open earlier messages that are on record, but nothing is encrypted to it.
     const usable = view.validity === "valid" || (slot === "sender" && view.validity !== "revoked");
     if (usable && contact.key.status === "verified" && contact.key.fingerprint === parsed.fingerprint) {
       const trust = slot === "recipient" ? this.session.recipientTrust : this.session.senderTrust;

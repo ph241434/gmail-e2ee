@@ -150,6 +150,19 @@ async function checkValidity(key: openpgp.PublicKey): Promise<KeyValidity> {
   return "valid";
 }
 
+/**
+ * Whether this exact key or subkey may sign today. That a signature verifies does not show it:
+ * OpenPGP.js asks whether the key was valid on the date in the signature, which the signer chose.
+ */
+export async function canSignNow(key: openpgp.PublicKey, keyId: openpgp.KeyID): Promise<boolean> {
+  try {
+    await key.getSigningKey(keyId, new Date(), undefined, fullConfig());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Adds what a newer copy of the same key brings. Revocations are only ever added, never lost. */
 export async function mergePublicKeys(saved: ParsedPublicKey, incoming: ParsedPublicKey): Promise<ParsedPublicKey> {
   return inspectPublicKey(await saved.key.update(incoming.key, new Date(), fullConfig()));

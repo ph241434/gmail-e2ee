@@ -588,7 +588,7 @@ decryptButton.addEventListener("click", async () => {
       });
       assertContactsUnchanged(contactsBefore);
       decryptedMessageOutput.textContent = message.text || "(empty message)";
-      setStatus(`${message.current ? "" : "Earlier message. "}${message.description} Key ${formatFingerprint(message.signerFingerprint)}.${message.caution ? ` ${message.caution}` : ""}`);
+      setStatus(`${message.current ? "" : "Earlier message. "}${message.description} Key ${formatFingerprint(message.signerFingerprint)}.`);
     } catch (error) {
       decryptedMessageOutput.textContent = "Decryption failed";
       throw error;
