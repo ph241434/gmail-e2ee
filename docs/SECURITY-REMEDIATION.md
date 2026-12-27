@@ -1,14 +1,16 @@
 # Security Remediation Report (Phase 5)
 
-Date: 23 December 2026, updated 24 and 25 December. Branch: `feature/security-hardening`, based on `ef9cdbc`.
+Date: 23 December 2026, updated 24 to 26 December. Branch: `feature/security-hardening`, based on `ef9cdbc`.
 
-This report covers two reviews and a follow-up. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. All were used as lists of leads: each finding was checked against the code before anything was changed.
+This report covers two reviews, a follow-up, and part of an adversarial review. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. All were used as lists of leads: each finding was checked against the code before anything was changed.
 
 **First review:** all 6 high, 10 medium and 1 low findings were real and are fixed. So are the review's additional notes. One of them needed a policy decision, which the project owner has made (see [Policy for replaced keys](#policy-for-replaced-keys)). Checking the code against the Phase 5 list, and then trying it in real Gmail, turned up 9 further problems, also fixed.
 
 **Second review:** it recommended keeping Phase 5 open, because several of those fixes were incomplete. All 6 high and 8 medium findings were real and are fixed; see [Findings from the independent review](#findings-from-the-independent-review).
 
 **Follow-up review:** on 25 December, at commit `e9c076a`, it confirmed those fixes and the replaced-key policy in the cases that the tests cover. It says itself that it did not try to get around them, so it does not replace such a review. Its 2 medium and 1 low findings were real and are fixed; see [Findings from the follow-up review](#findings-from-the-follow-up-review).
+
+**Adversarial review:** also at commit `e9c076a`, it tried to get around the protections. It found one high problem, which is fixed: a gap in the replaced-key policy, see [Backdated messages](#backdated-messages). It also reported 4 medium and 11 low findings. The medium ones are fixed, see [Hidden recipients and the unlock window](#hidden-recipients-and-the-unlock-window), [Altered copies of a contact's key](#altered-copies-of-a-contacts-key) and [What a panel's height gives away](#what-a-panels-height-gives-away). Of the low ones, 1 is fixed and 2 are fixed in part. **The other 8 low findings are still open** and are not covered in this report yet.
 
 ## Findings from the first review
 
@@ -23,7 +25,7 @@ Severity is the review's own rating. Tests marked (browser) are in `e2e/security
 | H3 | High | A contact's own revocation was rejected, so the old key stayed trusted | Revoked keys were refused as invalid input | An authenticated revocation is saved as a new `revoked` status. It ends encryption to the key and trust in its signatures, and an older copy cannot undo it | `contact.ts`, `contactStorage.ts`, `signers.ts`, `recipients.ts` | a contact's revocation is recorded...; a revocation for a key the contact has already replaced... |
 | H4 | High | A withdrawn verification came back through key history | Any past verification of a key counted | Only a key's latest history entry counts | `contact.ts` | a withdrawn verification does not return... |
 | H5 | High | Editing a contact's address re-attributed older signatures to the new address | History did not record whom a key was saved for | Each entry keeps the name and address it was verified under. Older entries fall back to the key's own user ID | `contact.ts`, `contactStorage.ts`, `signers.ts` | editing a contact's address... |
-| H6 | High | One expired contact blocked reading all mail and could not be removed | Listing contacts required every key to be valid | Expired keys can be listed, replaced and deleted. They still vouch for mail signed while valid, but nothing is encrypted to them | `contact.ts`, `contactStorage.ts`, `contactController.ts` | one expired contact blocks nobody else... |
+| H6 | High | One expired contact blocked reading all mail and could not be removed | Listing contacts required every key to be valid | Expired keys can be listed, replaced and deleted. Nothing is encrypted to them. At first they still vouched for mail dated while they were valid; that was [a mistake](#backdated-messages), and now they vouch only for mail on record | `contact.ts`, `contactStorage.ts`, `contactController.ts` | one expired contact blocks nobody else... |
 | M4 | Medium | A verification withdrawn during encryption was not noticed | Recipients were checked only before encrypting | Recipients are checked again before the result is released | `recipients.ts`, `compose.ts`, `main.ts` | a verification withdrawn during encryption... |
 
 ### Application and extension
@@ -96,22 +98,22 @@ The review also asked for stronger tests. Done: the draft test now really locks 
 
 ## Policy for replaced keys
 
-Decided by the project owner on 24 December 2026, as the independent review recommended: fail closed.
+Decided by the project owner on 24 December 2026, as the independent review recommended: fail closed. Extended on 26 December to keys that are [no longer valid](#backdated-messages): a key that has expired, or a signing subkey that has expired or been withdrawn by its owner.
 
 | Message | Result |
 | --- | --- |
-| Signed with a current, verified key, alone or along with others | Shown, credited to that key |
-| Signed only with a replaced key, and on record as verified before the replacement | Shown as "Earlier message", without the look of a verified one |
-| Signed only with a replaced key, with no such record | Refused, with a security warning that recommends a resend signed with the current, verified key |
+| Signed with a current, verified key that is valid today, alone or along with others | Shown, credited to that key |
+| Signed only with a replaced or no longer valid key, and on record as verified before that | Shown as "Earlier message", without the look of a verified one |
+| Signed only with such a key, with no such record | Refused, with a security warning that says what to ask the sender for |
 | Any of these once the key is revoked, or if its verification was withdrawn | Refused |
 
-**What makes a record reliable.** It holds the SHA-256 hash of the exact encrypted message, never its text. It is tied to the reader's identity, the contact, the key, and the moment the user verified that key. It can be written only while that key is still the contact's current, verified and unrevoked one, checked in the same database transaction. The lookup checks the contact and revocations again in the same way. Withdrawing a verification, changing the address or deleting the contact ends its records for good, even if the same key is verified again later. If the record cannot be read, the message is refused.
+**What makes a record reliable.** It holds the SHA-256 hash of the exact encrypted message, never its text. It is tied to the reader's identity, the contact, the key, and the moment the user verified that key. It is written only for a signature by a key that is valid at that moment, and only while that key is still the contact's current, verified and unrevoked one. The second part is checked in the same database transaction. The lookup checks the contact and revocations again in the same way. Withdrawing a verification, changing the address or deleting the contact ends its records for good, even if the same key is verified again later. If the record cannot be read, the message is refused.
 
-**Dates are never used.** Whoever holds the key chooses the date in a signature, and Gmail's date is only what the page shows.
+**A date never makes a message acceptable.** Whoever holds the key chooses the date in a signature, and Gmail's date is only what the page shows. A date can only count against a message: OpenPGP.js rejects a signature dated when its key was not valid.
 
-**Limits, accepted as the cost of failing closed.** Older mail that was not opened in this browser with this version before the key was replaced is refused, including mail read with earlier versions. The user's own earlier keys follow the same rule: what they wrote or opened here before rotating stays readable, and other mail they signed with such a key does not. A replaced key can be used again only by loading it for the contact and verifying it again. In the key manager, loading it as an unsaved key does not get around the refusal.
+**Limits, accepted as the cost of failing closed.** Older mail that was not opened in this browser with this version before the key was replaced or stopped being valid is refused, including mail read with earlier versions. If a contact extends an expired key, loading the updated key makes that mail readable again. The user's own earlier keys follow the same rule: what they wrote or opened here before rotating stays readable, and other mail they signed with such a key does not. A replaced key can be used again only by loading it for the contact and verifying it again. In the key manager, loading it as an unsaved key does not get around the refusal.
 
-Unit tests are in `tests/replacedKeys.test.ts` and browser tests in `e2e/replacedKeys.e2e.ts`. Ten safeguards were taken out one at a time, and each time at least one unit test failed.
+Unit tests are in `tests/replacedKeys.test.ts` and `tests/outdatedKeys.test.ts`, and browser tests in `e2e/replacedKeys.e2e.ts`. Ten safeguards of the first version were taken out one at a time, and each time at least one unit test failed.
 
 ## Compose panel blocked by another extension
 
@@ -187,16 +189,73 @@ The review of 25 December 2026 ran all tests again and tried some steps by hand.
 
 The review also noted that it had not checked the removals described in this report again, and that the test called "the auto-lock alarm locks every page" looks at the key manager only.
 
+## Backdated messages
+
+Found by the adversarial review and fixed on 26 December 2026. Severity: high.
+
+**What was wrong.** The policy above covered a key that was swapped for another one. It did not cover a key that had expired, or a signing subkey that its owner had replaced *within* the same key. For those, OpenPGP.js checks whether the key was valid on the date in the signature. Someone holding the old private key could sign a new message, date it back, and have it shown as from a "verified contact". It was also put on record as verified. This report and the design document said that dates were never used, which was not true here.
+
+**Who was affected.** Contacts whose key expires, and contacts whose OpenPGP program signs with a subkey. Keys made by this app never expire and have no signing subkey. A subkey withdrawn as compromised, or without a reason, was already refused.
+
+**Fix.** Once a signature is verified, the key or subkey that made it must also be valid today. If it is not, the message is treated like one signed with a replaced key. The reader says "Not shown: signed with a key that is no longer valid", with a warning that says whose key it is and what to ask for. Mail already on record still opens as an "Earlier message".
+
+**Refuse, not warn.** For a short time, mail signed with an expired key and not on record was shown with a caution instead. The project owner decided on 26 December 2026 that it is refused, like mail signed with a replaced key. The reason is that a forged message would otherwise be readable, and the warning beside it is easy to pass over.
+
+**Tests.** Of the 17 new unit tests, 16 fail on the old code; the other one covers the compromised subkey, which was already refused. Backdated messages were accepted there from an expired key, from an expired signing subkey, and after both subkeys were replaced. If only the signing subkey was replaced, the old code refused them by accident, and refused mail already read as well, saying that the signature did not match. That mail now opens as an earlier message. Seven safeguards were taken out one at a time, and in the end each removal made at least one unit test fail. The first round showed that one of them had no test; it was added. The new browser test fails without the check, and also without the warning in the reader.
+
+**What cannot be repaired.** If an earlier build already accepted a backdated message, its record looks like any other, so that message still opens as an earlier one. Withdrawing the contact's verification, or loading the owner's revocation of the whole key, ends all such records.
+
+## Hidden recipients and the unlock window
+
+Two medium findings of the adversarial review, fixed on 26 December 2026. Both need a hostile script in the Gmail page, and both were reproduced before anything was changed.
+
+**A recipient the user could not see.** The page may suggest recipients once, and the panel put that suggestion into its one-line field as it came. An address followed by 280 blanks and a second address looked like one address, and the second person could read the message. That person must be a verified contact, so a hostile page and a dishonest contact have to work together. Rejecting such text alone would not have been enough: the page can also suggest many proper addresses, or place them in Gmail's own To field, until the last ones no longer fit in the field.
+
+- A suggestion is used only if every entry is exactly one plain address. Otherwise the whole list is dropped, the field stays empty, and the page gets no second try.
+- The panel lists every address the message will go to, as the app understands the field, however many there are. The list follows every edit. A long one scrolls, and the number of recipients stands beside the buttons, where it cannot scroll away.
+
+**The unlock window could be taken over.** The frames opened it with `window.open` under a fixed name. The page could find it by that name and send it to an address of its own, just when the user was about to type the vault passphrase. Now Chrome opens the window through the extension's own API. It has no name to be found by and no link to the frame. Clicking **Unlock** again brings the open window forward.
+
+**Tests.** Three browser tests for this are new, in `e2e/hostilePage.e2e.ts`. One of them also goes through unlocking in that window from start to end, which no test did before. All three fail on the old code. Eight parts of the change were then taken out one at a time, and each time one of the new tests failed.
+
+**What remains.** A hostile page can still draw over the panel, and so cover the list or show a false one. It can also open an imitation of the unlock window, under the page's own address. See [Remaining risks](#remaining-risks).
+
+## Altered copies of a contact's key
+
+A medium finding of the adversarial review, fixed on 26 December 2026.
+
+**What was wrong.** Loading a newer copy of a saved key merges the two. For the signature that ties a subkey to its key, OpenPGP.js takes the one with the later date, without checking it. So anyone could write a later date into a copy of a contact's public key, without their private key, and get it loaded. If the contact had an older encryption subkey as well, messages then went to that one. If not, they could no longer be encrypted. In both cases the contact still counted as verified, and loading the correct copy again did not repair it.
+
+**Fix.** Whenever a contact's key is read, every subkey and every signature on a subkey that its owner did not make is left out, before anything is merged. Expired and revoked subkeys stay, because older mail may need them. An altered copy therefore changes nothing, and a contact damaged by an earlier version works again once the correct copy is loaded.
+
+**A related low finding, also fixed.** A verified contact could add someone else's *public* key to their own key. That person's mail then became unreadable, because only the first key that fits a signature was tried. Now every key that fits is tried. Nothing false was ever shown as verified.
+
+**Tests.** `tests/alteredKeys.test.ts` has 8 tests, 7 for altered copies and 1 for the related finding. 5 of the 7 fail without the fix. The other two passed before as well: an altered signing subkey, and a real renewal by the owner after an altered copy was loaded. The eighth fails if only the first key is tried.
+
+## What a panel's height gives away
+
+A medium finding of the adversarial review, fixed on 26 December 2026.
+
+**What was wrong.** A panel tells the Gmail page how high it wants to be, and the page decides how wide it is. By trying many widths and noting each height, a hostile page could see where the text of a message wraps. From a list of 400 possible sentences, the review was left with about ten.
+
+**Fix in the reader.** Its height is now one of a few fixed steps, chosen from the number of characters alone. It does not depend on the width or on the words. Longer text scrolls.
+
+**The same in the compose panel.** The new list of recipients would have opened this gap again: when typed addresses were tried at three widths, the page received eight different heights. The panel's height now always leaves room for two lines, however long the list is. The number of recipients has a fixed place too. A panel also stays silent when its height has not changed, because the message alone would show that something had happened.
+
+**Tests.** One browser test types different addresses at six widths and expects no report. One browser test and one unit test cover the reader. Each of the four parts was taken out once, and each time a test failed.
+
+**What remains.** The page still learns roughly how long a message is, and that an attempt to encrypt was refused.
+
 ## Validation
 
-Run on 24 and 25 December 2026 on Windows 11. The final counts are for the finished code.
+Run on 24 to 26 December 2026 on Windows 11. The final counts are for the finished code.
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
-| Unit and integration tests | `npm test` | 223 passed, none failed or skipped |
+| Unit and integration tests | `npm test` | 254 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 87 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 99 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
@@ -212,7 +271,7 @@ The timing tests hold one step at a known point and let it finish before looking
 
 **The earlier unexplained failure probably has a cause now.** "If Gmail alters the encrypted text..." had once found the message box empty, for no known reason. Whether that was the same thing cannot be proven afterwards. Another test did the same during this work, and it could be recorded. In 14 of 864 attempts, text typed by the test never arrived. It was lost only when typed within a fraction of a second of a new panel appearing, before the panel had its real size. It did not reach the Gmail page either. A person cannot type that early, and the extension's code never cleared the text. Exactly what Chromium does in that moment is not known. The tests now wait until the panel has its size, and then no text was lost in 384 attempts. A layout test that sometimes measured the panel too early was corrected in the same way.
 
-Three existing test files were adjusted because vault writes now say what they replace, and one because the backup limit changed. For the independent review, tests were adjusted where the contact database has a new version, where locking now leaves a mark that holds no key, and where messages to the page now carry a number. For the replaced-key policy, one test changed with the rule it checks: a key shared by two contacts, one of whom has replaced it, is now credited to the other alone. No test was removed or weakened.
+Three existing test files were adjusted because vault writes now say what they replace, and one because the backup limit changed. For the independent review, tests were adjusted where the contact database has a new version, where locking now leaves a mark that holds no key, and where messages to the page now carry a number. For the replaced-key policy, one test changed with the rule it checks: a key shared by two contacts, one of whom has replaced it, is now credited to the other alone. For the rule on expired keys, two tests changed with it: they had expected old mail from an expired key to open without a record, and now expect it to be refused unless it is on record. A third had expected such mail with a caution, and now expects the refusal. One test of the lock was corrected: it imitated a closed page in a way that kept a browser lock for good, so with Node 24 it and five tests after it timed out. GitHub uses Node 22, which has no such locks. It still fails if its safeguard is removed. One more names a new field in a result. For recipient suggestions, one test changed with the rule: a list with a bad entry is now dropped as a whole, not only that entry. No test was removed or weakened.
 
 These checks ran with the uncommitted `vite` and `vitest` updates that were already in the working copy. They are not part of this branch.
 
@@ -293,6 +352,7 @@ The screenshots do not show the old passphrase being refused after the change, o
 4. **Rotation publishes no revocation** for the user's own old key, so contacts learn of it only by hand.
 5. **Contacts, recorded revocations and the record of verified messages are not in backups,** and are stored without encryption or tamper protection.
 6. **Keys are bytes in JavaScript memory while unlocked.** Code running on the extension's origin could copy them.
-7. **Recipient detection depends on Gmail's markup,** as seen on 23 December 2026. Google can change it. The recipient list is shown for checking before anything is encrypted.
+7. **Recipient detection depends on Gmail's markup,** as seen on 23 December 2026. Google can change it. The panel lists every recipient for checking before anything is encrypted.
 8. **History is limited.** Only the latest 20 key changes of each contact are kept.
 9. **The key manager still relies on the notice for the last few milliseconds.** A verification withdrawn in another window in that moment may not stop encrypted text from appearing in the key manager. It is not placed in an email from there; the user would have to copy it.
+10. **A hostile Gmail page can cover or imitate what the user sees.** It cannot read the panels, but it can draw over them, including over the list of recipients, and it can open a window that looks like the unlock window. A real unlock window never shows a `mail.google.com` address.

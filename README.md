@@ -24,7 +24,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 223 unit tests, plus 87 browser tests that load the built extension into Chromium
+- 254 unit tests, plus 99 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -118,12 +118,12 @@ Contacts live in the separate `gmail-e2ee-openpgp-contacts` database. Each conta
 - Re-importing the same primary key keeps its trust and merges in what is new, so added user IDs or subkeys are not lost.
 - Importing a copy that its owner has revoked marks the contact **Key revoked**. The key is no longer encrypted to and no longer vouches for any message, and an older copy cannot undo that. This holds wherever the same key turns up, even after the contact is deleted.
 - If the owner withdraws only one address from a key, trust ends for that address alone.
-- A contact whose key has expired stays in the list and can be given a new key or deleted. Until it is replaced, the old key still vouches for mail it signed while it was valid. A message that this browser has no record of from before the key expired is shown with a caution, because its date proves nothing.
+- A contact whose key has expired stays in the list and can be given a new key or deleted. The expired key vouches only for mail this browser verified before it expired. If the owner extends the key, load the updated copy.
 - A damaged record is set apart and used for nothing. The key manager offers to delete it.
 - A different fingerprint marks the contact **Key changed**, clears verification, and records the old and new fingerprints. Returning to an older key also needs fresh verification.
-- **A replaced key is not trusted for new mail.** A message signed only with one is refused with a security warning that asks you to have it sent again with the current, verified key. The date on a message is never considered, because whoever holds the key chooses it.
-- **Mail you already read stays readable.** When a message is verified while its signer's key is current, the browser records which exact encrypted message that was (a SHA-256 hash of it, no text). After the key is replaced, that message still opens, marked "Earlier message", under the name and address the key was verified for. The record stops counting if the key is revoked, its verification was ever withdrawn, or the contact is deleted.
-- This has a cost: older mail you never opened in this browser with this version is refused once the sender's key is replaced. Records are not in backups, so a new browser starts without any.
+- **A replaced key is not trusted for new mail.** A message signed only with one is refused with a security warning that asks you to have it sent again with the current, verified key. The same goes for a key that has expired, and for a signing subkey that its owner has replaced. The date on a message never makes it acceptable, because whoever holds the key chooses it.
+- **Mail you already read stays readable.** When a message is verified while its signer's key is current, the browser records which exact encrypted message that was (a SHA-256 hash of it, no text). After the key is replaced or stops being valid, that message still opens, marked "Earlier message", under the name and address the key was verified for. The record stops counting if the key is revoked, its verification was ever withdrawn, or the contact is deleted.
+- This has a cost: older mail you never opened in this browser with this version is refused once the sender's key is replaced or stops being valid. Records are not in backups, so a new browser starts without any.
 - The same applies to your own earlier keys. Mail you wrote or opened here before rotating stays readable. Mail others sent *to* your earlier key is not affected.
 - To trust a replaced key again, load it for the contact and verify its fingerprint again. Nothing does that by itself.
 - User IDs that do not carry a valid self-signature from the key owner are ignored, since anyone can append one to someone else's key.
@@ -156,7 +156,7 @@ The `extension/` folder packages the same code as a Manifest V3 Chrome extension
 
 - **Content script** (`content/gmail.ts`): runs in the Gmail page with no keys and no plaintext. It finds armored messages and compose boxes, places the two frames below, and inserts finished armored text.
 - **Reader frame** (`viewer.html`): replaces each encrypted message. It decrypts with your current and retired keys and requires a signature made with your current key or a verified contact's current key. A message signed only with a replaced key is refused with a warning, unless it was verified here before. It says who signed, and warns if that is not the sender Gmail displays. Unsigned, unverified, tampered or misaddressed messages show an explanation and no text.
-- **Compose frame** (`compose.html`): opened by the **Encrypt with Gmail E2EE** button, in place of Gmail's own editor. You type the message there; recipients are pre-filled from To and CC and must all be verified contacts. Only the armored result is handed to the page, and you send it with Gmail's Send button.
+- **Compose frame** (`compose.html`): opened by the **Encrypt with Gmail E2EE** button, in place of Gmail's own editor. You type the message there; recipients are pre-filled from To and CC and must all be verified contacts. The panel lists everyone the message will go to, so check that list before encrypting. Only the armored result is handed to the page, and you send it with Gmail's Send button.
 
 The Gmail page is treated as untrusted: it autosaves whatever is typed into it, so the message is typed only in a frame on the extension's own origin, which page scripts cannot read. The frames never ask for the vault passphrase; they offer a button that opens the extension's own unlock window.
 
