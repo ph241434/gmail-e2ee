@@ -133,14 +133,17 @@ describe("extension session storage", () => {
         await clearUnlockedIdentity(area);
         await area.set(items);
         saved();
-        await new Promise(() => undefined);
+        // Nothing of the page runs after this. A closed page also gives up its turn, which
+        // a promise that never settles would keep for good where there are browser locks.
+        throw new Error("The page is gone.");
       }
     });
     let saved: () => void = () => undefined;
     for (const read of [loadUnlockedIdentity, readUnlockedFingerprint]) {
       const attempt = await beginUnlock(area);
       const written = new Promise<void>((done) => { saved = done; });
-      void publishUnlockedIdentity(identity, attempt, async () => undefined, goesAway());
+      const publishing = publishUnlockedIdentity(identity, attempt, async () => undefined, goesAway());
+      await expect(publishing).rejects.toThrow("The page is gone.");
       await written;
       expect(SESSION_KEY in area.data).toBe(true);
       await expect(read(area)).resolves.toBeUndefined();
