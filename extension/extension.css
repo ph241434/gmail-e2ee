@@ -30,8 +30,8 @@
 .compose-frame button { min-height: 34px; padding: 5px 14px; font-size: 0.86rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* Narrow enough that the number of recipients fits beside them in Gmail's normal compose window. */
-.compose-form .button-row button { flex: 0 1 150px; }
+/* As wide as their text needs, never on two lines: the number of recipients must fit beside them in Gmail's normal compose window, also with a wider font. */
+.compose-form .button-row button { flex: 0 1 130px; white-space: nowrap; }
 /* When Gmail gives the panel less room than it needs, the panel scrolls. The buttons stay in view, and so does the reason a message was refused. */
 .compose-actions { position: sticky; bottom: 0; background: #fff; }
 .compose-actions .frame-problems { box-sizing: border-box; height: 4.5em; margin: 0; padding-top: 4px; overflow-y: auto; line-height: 1.4; overflow-wrap: anywhere; }
