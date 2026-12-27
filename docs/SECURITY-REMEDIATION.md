@@ -212,7 +212,7 @@ Two medium findings of the adversarial review, fixed on 26 December 2026. Both n
 **A recipient the user could not see.** The page may suggest recipients once, and the panel put that suggestion into its one-line field as it came. An address followed by 280 blanks and a second address looked like one address, and the second person could read the message. That person must be a verified contact, so a hostile page and a dishonest contact have to work together. Rejecting such text alone would not have been enough: the page can also suggest many proper addresses, or place them in Gmail's own To field, until the last ones no longer fit in the field.
 
 - A suggestion is used only if every entry is exactly one plain address. Otherwise the whole list is dropped, the field stays empty, and the page gets no second try.
-- The panel lists every address the message will go to, as the app understands the field, however many there are. The list follows every edit. A long one scrolls, and the number of recipients stands beside the buttons, where it cannot scroll away.
+- The panel lists every address the message will go to, as the app understands the field, however many there are. The list follows every edit. A long one scrolls, and the number of recipients stands beside the buttons, where it cannot scroll away. In real Gmail, whose compose window is narrower than the test page, that number at first took a line of its own and left little of the message box in view. This was fixed on 27 December, and two browser tests now use the sizes measured there.
 
 **The unlock window could be taken over.** The frames opened it with `window.open` under a fixed name. The page could find it by that name and send it to an address of its own, just when the user was about to type the vault passphrase. Now Chrome opens the window through the extension's own API. It has no name to be found by and no link to the frame. Clicking **Unlock** again brings the open window forward.
 
@@ -248,14 +248,14 @@ A medium finding of the adversarial review, fixed on 26 December 2026.
 
 ## Validation
 
-Run on 24 to 26 December 2026 on Windows 11. The final counts are for the finished code.
+Run on 24 to 27 December 2026 on Windows 11. The final counts are for the finished code.
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
 | Unit and integration tests | `npm test` | 254 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 99 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 101 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |
