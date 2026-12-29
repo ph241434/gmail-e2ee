@@ -105,6 +105,14 @@ label.trust-checkbox { display: flex; align-items: start; gap: 9px; margin: 6px 
 dialog { width: min(440px, calc(100% - 32px)); border: 1px solid #cbd5df; border-radius: 8px; padding: 24px; color: #232a30; background: #fff; }
 dialog::backdrop { background: rgb(24 32 38 / 0.4); }
 dialog p { color: #52606a; font-size: 0.9rem; overflow-wrap: anywhere; white-space: pre-line; }
+/* However many contacts it lists, the buttons below stay in view. */
+#confirmation-message { max-height: 50vh; overflow-y: auto; }
+#confirmation-message > * + * { margin-top: 10px; }
+.contact-names { margin: 0; padding-left: 20px; color: #232a30; font-size: 0.9rem; }
+.contact-names li { margin-top: 6px; overflow-wrap: anywhere; }
+.contact-names bdi { display: block; }
+.contact-name { font-weight: 600; }
+.contact-email { color: #52606a; }
 .confirmation-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; margin-top: 24px; }
 @media (min-width: 800px) {
   #change-passphrase-form { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }

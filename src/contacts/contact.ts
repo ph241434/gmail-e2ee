@@ -34,6 +34,11 @@ export interface ContactKey {
   status: ContactTrustStatus;
   firstSeenAt: string;
   verifiedAt: string | null;
+  /**
+   * When the user or the key's owner last changed whether this key is trusted. Unlike the contact's
+   * `updatedAt`, a new name does not move it. Absent in records from before it was kept.
+   */
+  decidedAt?: string;
   changes: ContactKeyChange[];
 }
 
@@ -92,6 +97,11 @@ export function withRevocations(contact: Contact, revoked: ReadonlySet<string>):
         revoked.has(change.previousFingerprint) ? { ...change, previousVerifiedAt: null } : change)
     }
   };
+}
+
+/** The latest moment at which trust in the current key can have changed. */
+export function lastDecidedAt({ key, updatedAt }: Contact): string {
+  return key.decidedAt ?? updatedAt;
 }
 
 export function normalizeEmail(email: string): string {
@@ -180,6 +190,7 @@ function parseKey(candidate: unknown): ContactKey {
       !isFingerprint(candidate.fingerprint) || !isTimestamp(candidate.firstSeenAt) ||
       !["unverified", "verified", "changed", "revoked"].includes(String(candidate.status)) ||
       !(candidate.verifiedAt === null || isTimestamp(candidate.verifiedAt)) ||
+      !(candidate.decidedAt === undefined || isTimestamp(candidate.decidedAt)) ||
       (candidate.status === "verified") !== (candidate.verifiedAt !== null) ||
       !Array.isArray(candidate.changes) || candidate.changes.length > CONTACT_MAX_KEY_CHANGES) {
     throw new ContactError("Saved contact key data is invalid.");
@@ -214,7 +225,8 @@ function parseKey(candidate: unknown): ContactKey {
   return {
     publicKeyArmored: candidate.publicKeyArmored, fingerprint: candidate.fingerprint,
     status: candidate.status as ContactTrustStatus, firstSeenAt: candidate.firstSeenAt,
-    verifiedAt: candidate.verifiedAt as string | null, changes
+    verifiedAt: candidate.verifiedAt as string | null,
+    ...(candidate.decidedAt === undefined ? {} : { decidedAt: candidate.decidedAt as string }), changes
   };
 }
 

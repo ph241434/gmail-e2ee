@@ -7,7 +7,7 @@ import { readContactBackup, type ContactBackup } from "../src/contacts/contactBa
 import { resolveRecipients } from "../src/contacts/recipients";
 import { createIdentityBackup, restoreIdentityBackup } from "../src/pgp/identityBackup";
 import { createIdentityVault, type IdentityVault } from "../src/pgp/identityVault";
-import { generateIdentityKey } from "../src/pgp/keys";
+import { generateIdentityKey, parsePublicKey } from "../src/pgp/keys";
 import { CONTACT_DATABASE_NAME, ContactStore } from "../src/storage/contactStorage";
 
 const PASSPHRASE = "contact backup passphrase";
@@ -232,6 +232,45 @@ describe("revocation and withdrawal", () => {
     expect((await here.get(contact.id)).key.status).toBe("verified");
   });
 
+  test("a new name in the backup does not count as a withdrawn verification", async () => {
+    const contact = await add(here, ALICE, armor(alice), false);
+    const other = newStore();
+    await restore(other, await backUp(here));
+    await later();
+    await verify(here, contact);
+    await later();
+    await other.updateDetails(contact.id, contact.revision, "Alice Renamed", ALICE.email);
+    expect(await restore(here, await backUp(other))).toMatchObject({ withdrawn: [], different: [{ name: "Alice Renamed" }] });
+    expect((await here.get(contact.id)).key.status).toBe("verified");
+  });
+
+  test("a withdrawn verification still counts if the contact was renamed afterwards", async () => {
+    const contact = await add(here, ALICE, armor(alice));
+    const other = newStore();
+    await restore(other, await backUp(here));
+    await later();
+    const { revision } = await verify(other, contact, false);
+    await other.updateDetails(contact.id, revision, "Alice Renamed", ALICE.email);
+    expect((await restore(here, await backUp(other))).withdrawn).toHaveLength(1);
+  });
+
+  test("a contact saved before decisions had their own date counts by its last change until then", async () => {
+    const contact = await add(here, ALICE, armor(alice));
+    const other = newStore();
+    const { decidedAt: _, ...olderKey } = contact.key;
+    const older = (updatedAt: string): ContactBackup => ({
+      contacts: [{ ...contact, updatedAt, key: { ...olderKey, status: "unverified", verifiedAt: null } }], revoked: []
+    });
+    await restore(other, older(contact.createdAt));
+    await later();
+    const now = await verify(here, contact);
+    await later();
+    await other.updateDetails(contact.id, contact.revision, "Alice Renamed", ALICE.email);
+    expect((await restore(here, await backUp(other))).withdrawn).toHaveLength(0);
+    // Nothing shows whether this one was only renamed, so trust ends.
+    expect((await restore(here, older(new Date(Date.parse(now.updatedAt) + 1).toISOString()))).withdrawn).toHaveLength(1);
+  });
+
   test("a key that a contact here has replaced does not return as another contact's verified key", async () => {
     const lost = newStore();
     await add(lost, ALICE_WORK, bothAddresses);
@@ -324,6 +363,48 @@ describe("keys their owners have changed", () => {
       await add(store, BOB, armor(bob));
       expect(await encryptsTo(store, BOB.email)).toBe(newSubkey);
     }
+  });
+
+  test("it counts from another contact's key history, however an older copy arrives", async () => {
+    const bobBoth = (await openpgp.reformatKey({ privateKey: bob, userIDs: [BOB, ALICE_WORK], format: "object" })).privateKey;
+    await update(here, await add(here, ALICE, workWithdrawn), armor(alice));
+    await update(here, await add(here, BOB, subkeyReplaced), armor(await generateIdentityKey(BOB)));
+
+    await expect(here.create(ALICE.name, ALICE_WORK.email, bothAddresses)).rejects.toThrow("withdrew this address");
+    const work = await add(here, ALICE_WORK, armor(bobBoth));
+    expect(await encryptsTo(here, ALICE_WORK.email)).toBe(newSubkey);
+    await expect(update(here, work, bothAddresses)).rejects.toThrow("withdrew this address");
+  });
+
+  test("a contact saved from an older copy cannot be moved to a withdrawn address", async () => {
+    const third = { name: "Alice", email: "alice@third.test" };
+    const three = (await openpgp.generateKey({ userIDs: [ALICE, ALICE_WORK, third], type: "ecc", curve: "curve25519Legacy", format: "object" })).privateKey;
+    const changed = await openpgp.readKey({ armoredKey: armor(three) });
+    const work = changed.users.findIndex((user) => user.userID?.email === ALICE_WORK.email);
+    changed.users[work] = await (changed.users[work] as unknown as { revoke(key: unknown): Promise<openpgp.User> }).revoke(three.keyPacket);
+    await update(here, await add(here, ALICE, changed.armor()), armor(alice));
+    const contact = await add(here, third, armor(three));
+    await expect(here.updateDetails(contact.id, contact.revision, "Alice", ALICE_WORK.email)).rejects.toThrow("no user ID for");
+  });
+
+  test("it counts for a key that is used without saving it", async () => {
+    const check = async (key: string) => here.checkUnsavedKey(await parsePublicKey(key));
+    const first = async (key: string) => (await (await check(key)).key.getEncryptionKey()).getFingerprint();
+    expect(await first(armor(bob))).toBe(oldSubkey);
+    const contact = await update(here, await add(here, BOB, armor(bob)), subkeyReplaced);
+    expect(await first(armor(bob))).toBe(newSubkey);
+    await here.delete(contact.id, contact.revision);
+    expect(await first(armor(bob))).toBe(newSubkey);
+
+    const work = await update(here, await add(here, ALICE_WORK, bothAddresses), workWithdrawn);
+    await here.delete(work.id, work.revision);
+    expect((await check(bothAddresses)).emails).toEqual([ALICE.email]);
+    const workOnly = await openpgp.readKey({ armoredKey: bothAddresses });
+    workOnly.users = workOnly.users.filter((user) => user.userID?.email === ALICE_WORK.email);
+    await expect(check(workOnly.armor())).rejects.toThrow("withdrew every address");
+
+    await here.learnRevocation(aliceRevoked);
+    await expect(check(armor(alice))).rejects.toThrow("revoked");
   });
 
   test("what is remembered names nobody, and nothing is kept of a key without cancellations", async () => {

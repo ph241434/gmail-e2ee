@@ -44,3 +44,8 @@ jobs:
 
       - name: Browser tests (builds the test variant of the extension)
         run: npm run test:e2e
+
+      # What each page showed when its test failed. The tests use made-up data only.
+      - name: Show failed browser tests
+        if: failure()
+        run: find test-results -name error-context.md -exec cat {} +
