@@ -5,6 +5,7 @@
 import {
   inspectContactKey,
   isVerifiedContactKey,
+  lastDecidedAt,
   parseContact,
   validateContactKeyMaterial,
   withRevocations,
@@ -114,14 +115,17 @@ export async function planContactRestore(backup: ContactBackup, saved: SavedCont
       updated = { ...updated, key: { ...updated.key, status: "unverified", verifiedAt: null } };
     }
     if (JSON.stringify(updated) !== JSON.stringify(contact)) {
-      (hasLostTrust(contact, updated) ? withdrawn : updatedKeys).push({ ...updated, revision: contact.revision + 1, updatedAt: now });
+      const decidedAt = updated.key.status === contact.key.status ? lastDecidedAt(contact) : now;
+      (hasLostTrust(contact, updated) ? withdrawn : updatedKeys).push({
+        ...updated, key: { ...updated.key, decidedAt }, revision: contact.revision + 1, updatedAt: now
+      });
     }
   }
   return { added, withdrawn, updated: updatedKeys, different, revoked: [...revoked], withdrawals };
 }
 
 /** Every distinct copy of each key, by fingerprint. */
-function collectCopies(contacts: Contact[], withdrawals: KeyWithdrawal[]): Map<string, Set<string>> {
+export function collectCopies(contacts: Contact[], withdrawals: KeyWithdrawal[]): Map<string, Set<string>> {
   const copies = new Map<string, Set<string>>();
   const add = (fingerprint: string, armoredKey: string) => {
     copies.set(fingerprint, (copies.get(fingerprint) ?? new Set()).add(armoredKey));
@@ -193,9 +197,9 @@ function withoutDistrustedKeys(contact: Contact, saved: Contact[]): Contact {
   };
 }
 
-/** True if the backup holds the same contact at a later point, by when its key here was no longer verified. */
+/** True if trust in the same contact was decided later in the backup, and the key here was not verified there from then on. */
 function wasWithdrawnLater(here: Contact, inBackup: Contact): boolean {
-  return here.key.verifiedAt !== null && Date.parse(inBackup.updatedAt) > Date.parse(here.key.verifiedAt) &&
+  return here.key.verifiedAt !== null && Date.parse(lastDecidedAt(inBackup)) > Date.parse(here.key.verifiedAt) &&
     !isVerifiedContactKey(inBackup, here.key.fingerprint);
 }
 

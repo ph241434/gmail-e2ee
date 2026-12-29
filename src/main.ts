@@ -254,7 +254,7 @@ app.innerHTML = `
   </main>
   <dialog id="vault-confirmation" aria-labelledby="confirmation-title" aria-describedby="confirmation-message">
     <h2 id="confirmation-title"></h2>
-    <p id="confirmation-message"></p>
+    <div id="confirmation-message"></div>
     <form method="dialog" class="confirmation-actions">
       <button class="secondary-button" value="cancel" autofocus>Cancel</button>
       <button id="confirm-vault-action" class="danger-button" value="confirm"></button>
@@ -317,7 +317,7 @@ const operationStatus = getElement<HTMLParagraphElement>("operation-status");
 const vaultStatus = getElement<HTMLSpanElement>("vault-status");
 const confirmationDialog = getElement<HTMLDialogElement>("vault-confirmation");
 const confirmationTitle = getElement<HTMLHeadingElement>("confirmation-title");
-const confirmationMessage = getElement<HTMLParagraphElement>("confirmation-message");
+const confirmationMessage = getElement<HTMLDivElement>("confirmation-message");
 const confirmVaultActionButton = getElement<HTMLButtonElement>("confirm-vault-action");
 
 const cards = (["recipient", "sender"] as const).map((slot) => ({
@@ -793,35 +793,67 @@ function countContacts(count: number): string {
   return `${count} contact${count === 1 ? "" : "s"}`;
 }
 
-/** Names at most ten, so that the buttons below stay in reach. */
-function nameContacts(contacts: Contact[]): string {
-  const names = contacts.slice(0, 10).map(({ name, email }) => `${name} (${email})`);
-  if (contacts.length > names.length) names.push(`and ${contacts.length - names.length} more`);
-  return names.join(", ");
+/** Characters that change the direction of text could make it read as something else. */
+function withoutDirectionMarks(text: string): string {
+  return text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "\ufffd");
+}
+
+/**
+ * For one line of text, at most ten. Only addresses, because they cannot contain a space or a
+ * second @. A name can hold anything, including what looks like the next contact.
+ */
+function listAddresses(contacts: Contact[]): string {
+  const addresses = contacts.slice(0, 10).map(({ email }) => withoutDirectionMarks(email));
+  if (contacts.length > addresses.length) addresses.push(`and ${contacts.length - addresses.length} more`);
+  return addresses.join(", ");
+}
+
+/** A sentence, then every contact it is about as an item of its own, so that a name cannot pass for another contact. */
+function describeContacts(sentence: string, contacts: Contact[], advice = ""): HTMLElement[] {
+  if (!contacts.length) return [];
+  const list = document.createElement("ul");
+  list.className = "contact-names";
+  for (const contact of contacts) {
+    const item = document.createElement("li");
+    for (const part of ["name", "email"] as const) {
+      const element = document.createElement("bdi");
+      element.className = `contact-${part}`;
+      element.textContent = withoutDirectionMarks(contact[part]);
+      item.append(element);
+    }
+    list.append(item);
+  }
+  return [paragraph(`${sentence} (${contacts.length}):`), list, ...(advice ? [paragraph(advice)] : [])];
+}
+
+function paragraph(text: string): HTMLParagraphElement {
+  const element = document.createElement("p");
+  element.textContent = text;
+  return element;
 }
 
 /** What the user agrees to. Every contact that will be trusted because of the backup is counted here. */
-function describeContactRestore({ added, withdrawn, updated, different }: ContactRestorePlan, exportedAt: string): string {
+function describeContactRestore({ added, withdrawn, updated, different }: ContactRestorePlan, exportedAt: string): HTMLElement[] {
   const verified = added.filter((contact) => contact.key.status === "verified");
   const cancelled = added.filter((contact) => contact.key.status === "revoked");
   const others = added.filter((contact) => !verified.includes(contact) && !cancelled.includes(contact));
   return [
-    `This backup was made on ${new Date(exportedAt).toLocaleString()}.`,
-    verified.length && `These contacts will be added and trusted as verified: ${nameContacts(verified)}. Cancel if you have stopped trusting any of them since.`,
-    cancelled.length && `Added, but not trusted, because the owner withdrew the key or this address: ${nameContacts(cancelled)}.`,
-    others.length && `Added without verification: ${nameContacts(others)}.`,
-    withdrawn.length && `No longer trusted as before, because of what the backup knows: ${nameContacts(withdrawn)}.`,
-    updated.length && `The owner has cancelled part of the key saved here, so it is updated from the backup: ${nameContacts(updated)}. Its fingerprint and verification stay the same.`,
-    different.length && `Different in the backup, and kept as saved here: ${nameContacts(different)}.`
-  ].filter(Boolean).join("\n\n");
+    paragraph(`This backup was made on ${new Date(exportedAt).toLocaleString()}.`),
+    ...describeContacts("These contacts will be added and trusted as verified", verified, "Cancel if you have stopped trusting any of them since."),
+    ...describeContacts("Added, but not trusted, because the owner withdrew the key or this address", cancelled),
+    ...describeContacts("Added without verification", others),
+    ...describeContacts("No longer trusted as before, because of what the backup knows", withdrawn),
+    ...describeContacts("The owner has cancelled part of the key saved here, so it is updated from the backup", updated, "The fingerprint and verification stay the same."),
+    ...describeContacts("Different in the backup, and kept as saved here", different)
+  ];
 }
 
 function summarizeContactRestore({ added, withdrawn, updated, different }: ContactRestorePlan, unreadable: number): string {
   return [
     `${countContacts(added.length)} added.`,
-    withdrawn.length && `Trust reduced for ${nameContacts(withdrawn)}.`,
-    updated.length && `Key updated, because its owner cancelled part of it: ${nameContacts(updated)}.`,
-    different.length && `Different in the backup, and kept as saved here: ${nameContacts(different)}.`,
+    withdrawn.length && `Trust reduced for ${listAddresses(withdrawn)}.`,
+    updated.length && `Key updated, because its owner cancelled part of it: ${listAddresses(updated)}.`,
+    different.length && `Different in the backup, and kept as saved here: ${listAddresses(different)}.`,
     unreadable && `Left out because damaged: ${countContacts(unreadable)}.`
   ].filter(Boolean).join(" ");
 }
@@ -833,10 +865,10 @@ function confirmVaultAction(action: "replace" | "delete"): Promise<boolean> {
     : "Your encrypted identity will be deleted from this browser. Messages encrypted to it can no longer be read.", label);
 }
 
-function confirmAction(title: string, message: string, label = "Delete contact"): Promise<boolean> {
+function confirmAction(title: string, message: string | HTMLElement[], label = "Delete contact"): Promise<boolean> {
   if (confirmationDialog.open) return Promise.resolve(false);
   confirmationTitle.textContent = title;
-  confirmationMessage.textContent = message;
+  confirmationMessage.replaceChildren(...(typeof message === "string" ? [paragraph(message)] : message));
   confirmVaultActionButton.textContent = label;
   confirmationDialog.returnValue = "cancel";
   return new Promise((resolve) => {
@@ -845,6 +877,7 @@ function confirmAction(title: string, message: string, label = "Delete contact")
       resolve(confirmationDialog.returnValue === "confirm");
     }, { once: true });
     confirmationDialog.showModal();
+    confirmationMessage.scrollTop = 0;
   });
 }
 
