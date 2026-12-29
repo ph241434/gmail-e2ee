@@ -22,6 +22,7 @@ import { LockedMeanwhileError } from "../src/ui/sessionBridge";
 
 const OLD = "the passphrase used so far";
 const NEW = "a completely different one";
+const NO_CONTACTS = { contacts: [], revoked: [] };
 const PAVEL = { name: "Pavel", email: "pavel@example.test" };
 
 /** An identity that was rotated twice, and one message to each of its three keys. */
@@ -142,7 +143,9 @@ describe("the vault", () => {
 describe("backups", () => {
   test("each keeps the passphrase it was made with, and an older one brings the old passphrase back", async () => {
     const changed = await changeVaultPassphrase(vault, OLD, NEW);
-    const [earlier, later] = [createIdentityBackup(vault), createIdentityBackup(changed)];
+    const [earlier, later] = await Promise.all([
+      createIdentityBackup(vault, OLD, NO_CONTACTS), createIdentityBackup(changed, NEW, NO_CONTACTS)
+    ]);
     await expect(restoreIdentityBackup(earlier, NEW)).rejects.toBeInstanceOf(IdentityVaultUnlockError);
     await expect(restoreIdentityBackup(later, OLD)).rejects.toBeInstanceOf(IdentityVaultUnlockError);
     expect(secrets((await restoreIdentityBackup(later, NEW)).identity)).toEqual(secrets(identity));

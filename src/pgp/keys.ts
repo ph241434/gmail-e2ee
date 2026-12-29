@@ -155,6 +155,57 @@ export async function mergePublicKeys(saved: ParsedPublicKey, incoming: ParsedPu
   return inspectPublicKey(await saved.key.update(incoming.key, new Date(), fullConfig()));
 }
 
+/**
+ * The copy in `armoredKey` with what the other copies add, but only if they show that its owner
+ * has since cancelled something in it: the key, a subkey, an address, or part of its lifetime.
+ * Otherwise undefined, because older copies may hold what the owner has dropped since.
+ */
+export async function adoptCancellations(armoredKey: string, otherCopies: Iterable<string>): Promise<ParsedPublicKey | undefined> {
+  const own = await readAnyPublicKey(armoredKey);
+  // Read before merging. Copies share their signatures, and checking one marks it for all of them.
+  const before = await usableUntil(own.key);
+  let merged = own;
+  for (const copy of otherCopies) merged = await mergePublicKeys(merged, await readAnyPublicKey(copy));
+  const after = await usableUntil(merged.key);
+  const cancelled = (merged.validity === "revoked" && own.validity !== "revoked") ||
+    own.emails.some((email) => !merged.emails.includes(email)) ||
+    [...before].some(([fingerprint, end]) => (after.get(fingerprint) ?? 0) < end);
+  return cancelled ? merged : undefined;
+}
+
+/** When the primary key and each subkey stop being usable. 0 for one that is revoked or was never valid. */
+async function usableUntil(key: openpgp.PublicKey): Promise<Map<string, number>> {
+  const ends = new Map([[key.getFingerprint(), Number(await key.getExpirationTime(undefined, fullConfig()) ?? 0)]]);
+  for (const subkey of key.subkeys) {
+    const end = await isSubkeyRevoked(subkey) ? 0 : Number(await subkey.getExpirationTime(new Date(), fullConfig()) ?? 0);
+    ends.set(subkey.getFingerprint(), end);
+  }
+  return ends;
+}
+
+/** Without naming a signature, any valid revocation by the key's owner counts. The typings require one. */
+function isSubkeyRevoked(subkey: openpgp.Subkey): Promise<boolean> {
+  return subkey.isRevoked(undefined as never, undefined as never, new Date(), fullConfig());
+}
+
+/** What a key's owner cancelled in it, short of the whole key, in a form that names nobody. Undefined if nothing. */
+export async function findCancellations(armoredKey: string): Promise<{
+  fingerprint: string; keyWithoutUsers: string; withdrawnEmails: string[];
+} | undefined> {
+  const { key, fingerprint, emails } = await readAnyPublicKey(armoredKey);
+  const withdrawn = new Set<string>();
+  for (const user of key.users) {
+    const email = user.userID?.email?.trim().toLowerCase();
+    if (email && !emails.includes(email) && await user.isRevoked(undefined as never, undefined as never, new Date(), fullConfig())) {
+      withdrawn.add(email);
+    }
+  }
+  const revokedSubkeys = await Promise.all(key.subkeys.map(isSubkeyRevoked));
+  if (!withdrawn.size && !revokedSubkeys.includes(true)) return undefined;
+  key.users = [];
+  return { fingerprint, keyWithoutUsers: key.armor(fullConfig()), withdrawnEmails: [...withdrawn] };
+}
+
 /** The proof that a key's owner revoked it, and the saved copy of that key with the proof added, if there is one. */
 export interface Revocation {
   fingerprint: string;

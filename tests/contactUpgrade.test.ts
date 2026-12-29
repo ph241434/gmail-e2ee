@@ -34,15 +34,19 @@ function open(factory: IDBFactory, version?: number, upgrade?: (database: IDBDat
   });
 }
 
-/** The database exactly as version 1 or 2 created it. */
-async function savedBy(version: 1 | 2, contents: unknown[] = records): Promise<IDBFactory> {
+/** The database exactly as an earlier version created it. */
+async function savedBy(version: 1 | 2 | 3, contents: unknown[] = records): Promise<IDBFactory> {
   const factory = new IDBFactory();
   (await open(factory, version, (database) => {
     const contacts = database.createObjectStore("contacts", { keyPath: "id" });
     contacts.createIndex("email", "email", { unique: true });
     contacts.createIndex("fingerprint", "key.fingerprint", { unique: true });
     for (const record of contents) contacts.put(record);
-    if (version === 2) database.createObjectStore("revoked-keys").put({ recordedAt: new Date().toISOString() }, REVOKED);
+    if (version >= 2) database.createObjectStore("revoked-keys").put({ recordedAt: new Date().toISOString() }, REVOKED);
+    if (version >= 3) {
+      database.createObjectStore("verified-messages", { keyPath: ["digest", "reader", "signerFingerprint", "contactId"] })
+        .createIndex("contactId", "contactId");
+    }
   })).close();
   return factory;
 }
@@ -53,19 +57,19 @@ async function versionOf(factory: IDBFactory): Promise<number> {
   return database.version;
 }
 
-describe.each([1, 2] as const)("a contact database saved by version %i", (version) => {
+describe.each([1, 2, 3] as const)("a contact database saved by version %i", (version) => {
   test("keeps every contact, verification and key change", async () => {
     const factory = await savedBy(version);
     const store = new ContactStore(factory);
     expect(await store.list()).toEqual(records);
-    expect(await versionOf(factory)).toBe(3);
+    expect(await versionOf(factory)).toBe(4);
     const alice = (await store.list()).find((contact) => contact.email === ALICE.email)!;
     expect(alice.key.status).toBe("verified");
     // The verified key still vouches for mail, and the replaced one is still known as replaced.
     const signers = await contactSigners(alice);
     expect(signers.map((signer) => signer.kind)).toContain("contact");
     expect(alice.key.changes.map((change) => change.previousFingerprint)).toContain(replacedFingerprint);
-    if (version === 2) expect(await store.isRevoked(REVOKED)).toBe(true);
+    if (version >= 2) expect(await store.isRevoked(REVOKED)).toBe(true);
   });
 
   test("can be changed afterwards, and is not upgraded again", async () => {
@@ -107,20 +111,20 @@ test("an upgrade that another tab keeps blocking says so, and works once that ta
   stuck.close();
   expect(await store.list()).toEqual(records);
   // The attempt that was given up on must not hold up the next upgrade in turn.
-  (await open(factory, 4)).close();
+  (await open(factory, 5)).close();
 }, 10_000);
 
 test("a page older than the saved contacts asks for a reload and changes nothing", async () => {
   const factory = await savedBy(2);
   await new ContactStore(factory).list();
   // What a later version would do to the database while this page stays open.
-  (await open(factory, 4, (database) => database.createObjectStore("added-later"))).close();
+  (await open(factory, 5, (database) => database.createObjectStore("added-later"))).close();
   const store = new ContactStore(factory);
   const [{ id, revision, key }] = records;
   for (const attempt of [() => store.list(), () => store.setVerified(id, revision, key.fingerprint, false), () => store.delete(id, revision)]) {
     await expect(attempt()).rejects.toThrow("saved by a newer version of Gmail E2EE than this page is running. They are safe. Reload this page.");
   }
-  expect(await versionOf(factory)).toBe(4);
+  expect(await versionOf(factory)).toBe(5);
   const database = await open(factory);
   const kept = await new Promise<unknown[]>((resolve) => {
     const request = database.transaction("contacts").objectStore("contacts").getAll();

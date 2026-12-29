@@ -13,7 +13,7 @@ async function withVerifiedAlice(manager: Page): Promise<string> {
   return (await manager.locator("#recipient-fingerprint").textContent())!;
 }
 
-/** Puts the saved contacts back the way version 1 or 2 stored them. */
+/** Puts the saved contacts back the way an earlier version stored them. */
 function saveAsVersion(page: Page, version: number): Promise<void> {
   return page.evaluate(async ([name, version]) => {
     const done = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
@@ -31,6 +31,10 @@ function saveAsVersion(page: Page, version: number): Promise<void> {
       store.createIndex("fingerprint", "key.fingerprint", { unique: true });
       for (const contact of contacts) store.put(contact);
       if ((version as number) >= 2) request.result.createObjectStore("revoked-keys");
+      if ((version as number) >= 3) {
+        request.result.createObjectStore("verified-messages", { keyPath: ["digest", "reader", "signerFingerprint", "contactId"] })
+          .createIndex("contactId", "contactId");
+      }
     };
     (await done(request)).close();
   }, [DATABASE, version] as const);
@@ -41,12 +45,12 @@ const savedVersion = (page: Page) =>
 
 /** What a later version of the extension does to the database when another tab runs it first. */
 const upgradeFurther = (page: Page) => page.evaluate((name) => new Promise<void>((resolve, reject) => {
-  const request = indexedDB.open(name, 4);
+  const request = indexedDB.open(name, 5);
   request.onsuccess = () => { request.result.close(); resolve(); };
   request.onerror = () => reject(request.error);
 }), DATABASE);
 
-for (const version of [1, 2]) {
+for (const version of [1, 2, 3]) {
   test(`contacts saved by database version ${version} are still there, and still verified, after the upgrade`, async ({ context, extensionId }) => {
     const manager = await createIdentity(context, extensionId, "Pavel", "pavel@example.test");
     const fingerprint = await withVerifiedAlice(manager);
@@ -55,7 +59,7 @@ for (const version of [1, 2]) {
 
     await manager.reload();
     await expect(manager.locator("#recipient-contact option")).toHaveText(["Unsaved key", `Alice (${ALICE.email})`]);
-    expect(await savedVersion(manager)).toBe(3);
+    expect(await savedVersion(manager)).toBe(4);
     await manager.locator("#recipient-contact").selectOption({ index: 1 });
     await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified contact");
     await expect(manager.locator("#recipient-fingerprint")).toHaveText(fingerprint);
@@ -79,5 +83,5 @@ test("a key manager older than the saved contacts says to reload, and keeps sayi
   await expect(manager.locator("#contact-storage-problem")).toContainText(NEWER);
   await expect(manager.locator("#contact-storage-problem")).toBeVisible();
   await expect(manager.locator("#recipient-contact option")).toHaveText(["Unsaved key"]);
-  expect(await savedVersion(manager)).toBe(4);
+  expect(await savedVersion(manager)).toBe(5);
 });
