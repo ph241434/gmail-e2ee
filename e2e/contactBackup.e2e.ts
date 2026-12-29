@@ -36,12 +36,16 @@ async function downloadBackup(manager: Page): Promise<string> {
 
 /** Fills in the restore form and agrees to replace the identity that is saved in this browser. */
 async function startRestore(manager: Page, file: string | { text: string }, passphrase = PASSPHRASE): Promise<void> {
+  // An operation that is still ending ignores the form, and clears the passphrase typed into it.
+  await expect(manager.locator("#app")).toHaveAttribute("aria-busy", "false");
   await openBackupOptions(manager);
   await manager.locator("#restore-file").setInputFiles(typeof file === "string" ? file
     : { name: "backup.json", mimeType: "application/json", buffer: Buffer.from(file.text) });
   await manager.locator("#restore-passphrase").fill(passphrase);
   await manager.locator("#restore-backup").click();
-  await expect(manager.locator("#confirmation-title")).toHaveText("Replace vault?");
+  // A closed dialog keeps its text, and so does the status line. Neither may pass for a new one.
+  await expect(manager.locator("#vault-confirmation[open] #confirmation-title")).toHaveText("Replace vault?");
+  await status(manager).evaluate((line) => { line.textContent = ""; });
   await manager.locator("#confirm-vault-action").click();
 }
 
