@@ -261,20 +261,20 @@ Added on 26 December 2026. Until then a backup held only the vault, so losing th
 | The owner withdrew the address from the key, in either copy | Trust for that address ends |
 | The owner cancelled a subkey or withdrew an address, and the contact was deleted here since | Remembered, and applied to the contact the backup brings back |
 | Verification was withdrawn here | Stays withdrawn |
-| The backup shows the same contact later than its verification here, with that key no longer verified | The verification here is withdrawn |
+| The backup shows that trust in the same contact changed after its verification here, with that key no longer verified | The verification here is withdrawn. A new name alone does not count. A contact last changed by a version that did not record this separately counts by its last change of any kind |
 | The key was replaced here, and the backup has it as verified for another contact | Added without verification |
 | The same key or address belongs to a damaged record here | Not added. The damaged record stays, to be deleted by the user |
 | A contact changed in another window after the user agreed | No contact is saved, and the page says so. The identity is already restored by then |
 | Wrong passphrase, or a changed file | Refused. Nothing is saved |
 | A version 1 backup | The vault is restored, and contacts are left alone |
 
-**What is remembered after a deletion.** For a key with a cancelled subkey or a withdrawn address, the key without its names and addresses, and a hash of each withdrawn address. Someone who already suspects an address could confirm it from the hash. Nothing is kept for other keys, apart from the fingerprint of a fully revoked one. These records are part of a backup, and also apply when an older copy of the key is saved by hand. A shortened lifetime is not remembered this way. The contact database is version 4 because of this.
+**What is remembered after a deletion.** For a key with a cancelled subkey or a withdrawn address, the key without its names and addresses, and a hash of each withdrawn address. Someone who already suspects an address could confirm it from the hash. Nothing is kept for other keys, apart from the fingerprint of a fully revoked one. These records are part of a backup, and also apply when an older copy of the key is saved by hand, or loaded without saving it. So does what a copy in any contact's key history shows. A shortened lifetime is not remembered this way. The contact database is version 4 because of this.
 
 **Checked before success.** A finished backup is opened with the passphrase and read as in a restore. If anything would be lost, no file is offered.
 
 **Why contacts here win.** Taking whichever version is newer would rest on the clocks of two computers, and could replace a key without the user comparing it. The one use of dates above can only take trust away.
 
-**Limits.** A verification withdrawn by deleting the contact leaves no trace here, so a restore can bring it back. The page therefore names every contact that will be trusted (at most ten, then a count) and asks first. An older backup of the user's own cannot be told from the latest one, except by the date shown. The record of verified messages is not included, so after a lost profile, mail signed only with a replaced key, or with a key that has expired since, is refused, as described under [Policy for replaced keys](#policy-for-replaced-keys) and [Backdated messages](#backdated-messages). What owners cancelled before this version, in contacts already deleted then, is not known. Builds from before this change cannot open version 2 files. The size limit is now 50 million characters.
+**Limits.** A verification withdrawn by deleting the contact leaves no trace here, so a restore can bring it back. The page therefore names every contact that will be trusted in a list of its own, however many there are, and asks first. An older backup of the user's own cannot be told from the latest one, except by the date shown. The record of verified messages is not included, so after a lost profile, mail signed only with a replaced key, or with a key that has expired since, is refused, as described under [Policy for replaced keys](#policy-for-replaced-keys) and [Backdated messages](#backdated-messages). What owners cancelled before this version, in contacts already deleted then, is not known. Builds from before this change cannot open version 2 files. The size limit is now 50 million characters.
 
 **The tests.** Unit tests are in `tests/contactBackup.test.ts` and `tests/identityBackup.test.ts`, and browser tests in `e2e/contactBackup.e2e.ts`. The version 1 file they restore was made by the earlier code, with a disposable identity. 15 safeguards of the first version were taken out one at a time, and later 24 of those added since. Two and three were missed at first; each now has a test that fails without it. This feature has not been tried by hand.
 
@@ -285,9 +285,9 @@ Run on 24 to 29 December 2026 on Windows 11. The final counts are for the finish
 | Check | Command | Result |
 | --- | --- | --- |
 | Type checking | `npm run typecheck` | Passed |
-| Unit and integration tests | `npm test` | 297 passed, none failed or skipped |
+| Unit and integration tests | `npm test` | 303 passed, none failed or skipped |
 | OpenPGP interoperability (GnuPG 2.4.7) | included in `npm test` | 6 passed, in every run |
-| Browser tests in Chromium | `npm run test:e2e` | 107 passed |
+| Browser tests in Chromium | `npm run test:e2e` | 109 passed |
 | Web build | `vite build` | Succeeded |
 | Extension build | `npm run build:extension` | Succeeded. It contains no test-page address |
 | Dependency audit | `npm audit` | 0 known vulnerabilities |

@@ -5,6 +5,7 @@ import {
   getPreviouslyVerifiedKeys,
   inspectContactKey,
   isVerifiedContactKey,
+  lastDecidedAt,
   normalizeContactDetails,
   normalizeEmail,
   normalizeContactKey,
@@ -14,7 +15,7 @@ import {
   type Contact,
   type ContactTrustStatus
 } from "../contacts/contact";
-import { planContactRestore, type ContactBackup, type ContactRestorePlan } from "../contacts/contactBackup";
+import { collectCopies, planContactRestore, type ContactBackup, type ContactRestorePlan } from "../contacts/contactBackup";
 import { collectWithdrawals, describeWithdrawal, isAddressWithdrawn, parseWithdrawal, type KeyWithdrawal } from "../contacts/withdrawals";
 import { adoptCancellations, describeUnusableKey, isOpenPgpFingerprint, mergePublicKeys, readRevocation, type ParsedPublicKey, type Revocation } from "../pgp/keys";
 
@@ -76,6 +77,13 @@ export interface DamagedContact {
 
 function withoutVerification(status: ContactTrustStatus): ContactTrustStatus {
   return status === "changed" || status === "revoked" ? status : "unverified";
+}
+
+/** For a key that listed the address before what is known about it was applied. */
+function assertNotWithdrawn(key: ParsedPublicKey, email: string): void {
+  if (!key.emails.includes(email)) {
+    throw new ContactError("The owner withdrew this address from this key. Ask for their new public key.");
+  }
 }
 
 async function readContact(record: unknown, revoked: ReadonlySet<string>): Promise<Contact> {
@@ -258,14 +266,14 @@ export class ContactStore {
     const incoming = await normalizeContactKey(armoredKey);
     if (await this.isRevoked(incoming.fingerprint)) throw new ContactError(describeUnusableKey("revoked"));
     assertKeyMatchesEmail(incoming, details.email);
-    const key = await this.withKnownWithdrawals(incoming, details.email);
+    const key = await this.forAddress(incoming, details.email);
     const now = new Date().toISOString();
     const contact: Contact = {
       version: 2, id: crypto.randomUUID(), ...details, revision: 1,
       createdAt: now, updatedAt: now,
       key: {
         publicKeyArmored: key.armoredKey, fingerprint: key.fingerprint,
-        status: "unverified", firstSeenAt: now, verifiedAt: null, changes: []
+        status: "unverified", firstSeenAt: now, verifiedAt: null, decidedAt: now, changes: []
       }
     };
     await this.write(contact.id, null, () => contact);
@@ -309,7 +317,7 @@ export class ContactStore {
     if (revoked) throw new ContactError(describeUnusableKey("revoked"));
     if (normalized.validity !== "valid") throw new ContactError(describeUnusableKey(normalized.validity));
     assertKeyMatchesEmail(normalized, contact.email);
-    normalized = await this.withKnownWithdrawals(normalized, contact.email);
+    normalized = await this.forAddress(normalized, contact.email);
     // Keep the replaced key itself, so mail it signed can still be checked later.
     const history = [...changes, {
       previousFingerprint: previous.fingerprint, previousPublicKeyArmored: previous.publicKeyArmored,
@@ -321,7 +329,7 @@ export class ContactStore {
       ...contact, revision: revision + 1, updatedAt: now,
       key: {
         publicKeyArmored: normalized.armoredKey, fingerprint: normalized.fingerprint,
-        status: "changed", firstSeenAt: now, verifiedAt: null,
+        status: "changed", firstSeenAt: now, verifiedAt: null, decidedAt: now,
         changes: history.slice(-CONTACT_MAX_KEY_CHANGES)
       }
     };
@@ -329,22 +337,38 @@ export class ContactStore {
     return updated;
   }
 
-  /** Applies what is remembered about a key from a contact that is gone, so an older copy cannot undo it. */
-  private async withKnownWithdrawals(key: ParsedPublicKey, email: string): Promise<ParsedPublicKey> {
-    const known = await this.assertNotWithdrawn(key.fingerprint, email);
-    const updated = known.length ? await adoptCancellations(key.armoredKey, known.map((record) => record.publicKeyArmored)) : undefined;
-    if (updated && updated.validity !== "valid") throw new ContactError(describeUnusableKey(updated.validity));
-    return updated ?? key;
+  /**
+   * Checks a key that is used without saving it against everything known about it here, and
+   * returns it with what its owner has cancelled. `emails` leaves out withdrawn addresses.
+   */
+  async checkUnsavedKey(key: ParsedPublicKey): Promise<ParsedPublicKey> {
+    if (await this.isRevoked(key.fingerprint)) throw new ContactError(describeUnusableKey("revoked"));
+    const current = await this.withKnownCancellations(key);
+    if (current.validity !== "valid") throw new ContactError(describeUnusableKey(current.validity));
+    if (key.emails.length && !current.emails.length) {
+      throw new ContactError("The owner withdrew every address from this key. Ask for their new public key.");
+    }
+    return current;
   }
 
-  /** Returns what is remembered about the key, if its owner did not withdraw this address from it. */
-  private async assertNotWithdrawn(fingerprint: string, email: string): Promise<KeyWithdrawal[]> {
-    const { withdrawals } = await this.read((store) => store.count());
-    const known = (await readableWithdrawals(withdrawals)).filter((record) => record.fingerprint === fingerprint);
-    if (await isAddressWithdrawn(known, fingerprint, email)) {
-      throw new ContactError("The owner withdrew this address from this key. Ask for their new public key.");
-    }
-    return known;
+  /** The key to save for this address, with what its owner is known to have cancelled. */
+  private async forAddress(key: ParsedPublicKey, email: string): Promise<ParsedPublicKey> {
+    const current = await this.withKnownCancellations(key);
+    assertNotWithdrawn(current, email);
+    if (current.validity !== "valid") throw new ContactError(describeUnusableKey(current.validity));
+    return current;
+  }
+
+  /**
+   * Applies what any copy of the key shows its owner has cancelled, so an older copy cannot undo
+   * it: one saved for any contact, in any key history, or remembered from a contact that is gone.
+   */
+  private async withKnownCancellations(key: ParsedPublicKey): Promise<ParsedPublicKey> {
+    const { contacts, withdrawals } = await this.readSaved();
+    const copies = collectCopies(contacts, withdrawals).get(key.fingerprint);
+    const current = (copies && await adoptCancellations(key.armoredKey, copies)) ?? key;
+    const withdrawn = await Promise.all(current.emails.map((email) => isAddressWithdrawn(withdrawals, key.fingerprint, email)));
+    return { ...current, emails: current.emails.filter((_, index) => !withdrawn[index]) };
   }
 
   /** Saves an owner's revocation: for this contact's current key, one it used before, or, failing both, the key alone. */
@@ -359,7 +383,7 @@ export class ContactStore {
       key: {
         ...key,
         ...(key.fingerprint === fingerprint
-          ? { publicKeyArmored: updatedKey, status: "revoked" as const, verifiedAt: null } : {}),
+          ? { publicKeyArmored: updatedKey, status: "revoked" as const, verifiedAt: null, decidedAt: now } : {}),
         changes: key.changes.map((change) => change.previousFingerprint === fingerprint
           ? { ...change, previousPublicKeyArmored: updatedKey, previousVerifiedAt: null } : change)
       }
@@ -381,7 +405,7 @@ export class ContactStore {
       ...contact, revision: contact.revision + 1, updatedAt: now,
       key: {
         ...contact.key, publicKeyArmored: merged.armoredKey,
-        ...(withdrawn ? { status: "revoked" as const, verifiedAt: null } : {})
+        ...(withdrawn ? { status: "revoked" as const, verifiedAt: null, decidedAt: now } : {})
       }
     };
     await this.write(contact.id, contact.revision, () => updated);
@@ -404,7 +428,7 @@ export class ContactStore {
       ...contact, revision: revision + 1, updatedAt: now,
       key: {
         ...key, status: verified ? "verified" : withoutVerification(key.status),
-        verifiedAt: verified ? now : null
+        verifiedAt: verified ? now : null, decidedAt: now
       }
     };
     await this.write(id, revision, () => updated);
@@ -414,16 +438,17 @@ export class ContactStore {
   async updateDetails(id: string, revision: number, name: string, email: string): Promise<Contact> {
     const contact = await this.current(id, revision);
     const details = normalizeContactDetails(name, email);
+    const now = new Date().toISOString();
     let key = contact.key;
     if (details.email !== contact.email) {
       const parsed = await inspectContactKey(key.publicKeyArmored);
       assertKeyMatchesEmail(parsed, details.email);
-      await this.assertNotWithdrawn(parsed.fingerprint, details.email);
+      assertNotWithdrawn(await this.withKnownCancellations(parsed), details.email);
       // A key withdrawn only from the earlier address can still be compared and verified for this one.
       const addressOnly = key.status === "revoked" && parsed.validity !== "revoked" && !await this.isRevoked(key.fingerprint);
-      key = { ...key, status: addressOnly ? "unverified" : withoutVerification(key.status), verifiedAt: null };
+      key = { ...key, status: addressOnly ? "unverified" : withoutVerification(key.status), verifiedAt: null, decidedAt: now };
     }
-    const updated: Contact = { ...contact, ...details, key, updatedAt: new Date().toISOString(), revision: revision + 1 };
+    const updated: Contact = { ...contact, ...details, key, updatedAt: now, revision: revision + 1 };
     await this.write(id, revision, () => updated);
     return updated;
   }
@@ -502,7 +527,8 @@ export class ContactStore {
   private async current(id: string, revision: number): Promise<Contact> {
     const current = await this.get(id);
     if (current.revision !== revision) throw new ContactConflictError();
-    return current;
+    // A record from before this was kept gets it now, while its last change still shows the latest it can be.
+    return { ...current, key: { ...current.key, decidedAt: lastDecidedAt(current) } };
   }
 
   /** Reads contacts together with the revoked fingerprints, in one step, so neither can be newer than the other. */

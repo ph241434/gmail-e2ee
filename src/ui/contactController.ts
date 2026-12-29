@@ -4,7 +4,7 @@ import type { ContactLookup, ContactSnapshots, ReadyRecipient } from "../contact
 import { findReplacedKeyOwners, type MessageHistory } from "../contacts/readMessage";
 import { contactSigners, listTrustedSigners, ownSigners, type TrustedSigner } from "../contacts/signers";
 import type { UnlockedIdentity } from "../pgp/identityVault";
-import { describeUnusableKey, formatFingerprint, type KeyValidity } from "../pgp/keys";
+import { formatFingerprint, inspectPublicKey, type KeyValidity } from "../pgp/keys";
 import { ContactStore, type DamagedContact } from "../storage/contactStorage";
 import { markPublicKeyUnverified, markPublicKeyVerified } from "../trust/publicKeyTrust";
 import type { KeySession } from "./keySession";
@@ -166,15 +166,15 @@ export class ContactController {
         : "Contact key loaded. Its saved verification applies only to this fingerprint.");
     } else {
       await this.store.learnRevocation(armoredKey);
-      const parsed = await normalizeContactKey(armoredKey);
-      // The key may be an older copy, from before its owner revoked it.
-      if (await this.store.isRevoked(parsed.fingerprint)) throw new Error(describeUnusableKey("revoked"));
+      // The key may be an older copy, from before its owner revoked it or cancelled part of it.
+      const parsed = await this.store.checkUnsavedKey(await normalizeContactKey(armoredKey));
       this.setKey(slot, parsed.key, parsed.fingerprint);
       view.keyText.value = parsed.armoredKey;
       if (!this.session.isOwnKey(parsed.fingerprint)) {
         // Prefill from the key's self-signed primary user ID; the user can still edit before saving.
-        view.name.value ||= parsed.primaryUser.name;
-        view.email.value ||= parsed.primaryUser.email;
+        const { name, email } = parsed.primaryUser;
+        view.name.value ||= name;
+        view.email.value ||= parsed.emails.includes(email) ? email : parsed.emails[0] ?? "";
       }
       this.actions.status(this.session.isOwnKey(parsed.fingerprint)
         ? "This is your own key."
@@ -208,10 +208,18 @@ export class ContactController {
     if (this.isOwnKey(slot)) return;
     const fingerprint = this.fingerprint(slot);
     if (!view.contact) {
-      if (!fingerprint || !await this.store.isRevoked(fingerprint)) return;
-      this.setKey(slot);
-      this.actions.changed();
-      throw new Error(describeUnusableKey("revoked"));
+      const key = slot === "recipient" ? this.session.recipientPublicKey : this.session.senderPublicKey;
+      if (!fingerprint || !key) return;
+      try {
+        const loaded = await inspectPublicKey(key);
+        const current = await this.store.checkUnsavedKey(loaded);
+        if (current.armoredKey === loaded.armoredKey) return;
+        throw new Error("The owner has cancelled part of this key. Import it again before use.");
+      } catch (error) {
+        this.setKey(slot);
+        this.actions.changed();
+        throw error;
+      }
     }
     let current: Contact;
     try {
