@@ -104,7 +104,7 @@ label.trust-checkbox { display: flex; align-items: start; gap: 9px; margin: 6px 
 .field-list dd { margin: 2px 0 0; color: #52606a; }
 dialog { width: min(440px, calc(100% - 32px)); border: 1px solid #cbd5df; border-radius: 8px; padding: 24px; color: #232a30; background: #fff; }
 dialog::backdrop { background: rgb(24 32 38 / 0.4); }
-dialog p { color: #52606a; font-size: 0.9rem; }
+dialog p { color: #52606a; font-size: 0.9rem; overflow-wrap: anywhere; white-space: pre-line; }
 .confirmation-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; margin-top: 24px; }
 @media (min-width: 800px) {
   #change-passphrase-form { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
