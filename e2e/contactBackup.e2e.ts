@@ -1,10 +1,14 @@
 // Backing up and restoring contacts through the key manager, with real files. The merge rules
 // themselves are covered in tests/contactBackup.test.ts.
 import type { Page } from "@playwright/test";
+import { IDBFactory } from "fake-indexeddb";
 import * as openpgp from "openpgp";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { createIdentityBackup } from "../src/pgp/identityBackup";
+import { createIdentityVault } from "../src/pgp/identityVault";
 import { generateIdentityKey } from "../src/pgp/keys";
+import { ContactStore } from "../src/storage/contactStorage";
 import { addContact, createIdentity, expect, PASSPHRASE, test } from "./fixtures";
 
 const PAVEL = "pavel@example.test";
@@ -59,7 +63,8 @@ test("contacts and their verification come back in another browser", async ({ us
   await addContact(other, await newKey(BOB), { verify: false });
   await startRestore(other, { text: backup });
   const message = await agreeToContacts(other);
-  expect(message).toContain(`trusted as verified: Alice (${ALICE.email})`);
+  expect(message).toContain(`trusted as verified (1):`);
+  expect(message).toContain(`Alice\n${ALICE.email}`);
   await expect(status(other)).toHaveText("Backup restored and unlocked. 1 contact added.");
   await expect(other.locator("#identity-user-id")).toContainText(PAVEL);
   await expect(contactList(other)).toHaveText(["Unsaved key", `Alice (${ALICE.email})`, `Bob (${BOB.email})`]);
@@ -79,7 +84,7 @@ test("a key revoked after the backup was made stays revoked when it is restored"
   await expect(status(manager)).toContainText("Revocation saved");
 
   await startRestore(manager, { text: backup });
-  await expect(status(manager)).toContainText("Backup restored and unlocked. 0 contacts added. Different in the backup, and kept as saved here: Alice");
+  await expect(status(manager)).toContainText("Backup restored and unlocked. 0 contacts added. Different in the backup, and kept as saved here: alice@example.test");
   await manager.locator("#recipient-contact").selectOption({ index: 1 });
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Key revoked");
 
@@ -91,7 +96,7 @@ test("a key revoked after the backup was made stays revoked when it is restored"
   await manager.locator("#confirm-vault-action").click();
   await expect(status(manager)).toContainText("Contact deleted");
   await startRestore(manager, { text: backup });
-  expect(await agreeToContacts(manager)).toContain("because the owner withdrew the key or this address: Alice");
+  expect(await agreeToContacts(manager)).toContain("because the owner withdrew the key or this address (1):");
   await expect(status(manager)).toContainText("1 contact added");
   await manager.locator("#recipient-contact").selectOption({ index: 1 });
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Key revoked");
@@ -119,9 +124,58 @@ test("a key its owner has changed is updated from the backup after asking", asyn
 
   await startRestore(manager, { text: await downloadBackup(other) });
   expect(await agreeToContacts(manager)).toContain("The owner has cancelled part of the key saved here");
-  await expect(status(manager)).toContainText("0 contacts added. Key updated, because its owner cancelled part of it: Alice");
+  await expect(status(manager)).toContainText("0 contacts added. Key updated, because its owner cancelled part of it: alice@example.test");
   await manager.locator("#recipient-contact").selectOption({ index: 1 });
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified contact");
+  await manager.locator("#encrypt").click();
+  await expect(manager.locator("#encrypted-package")).toHaveValue(/END PGP MESSAGE/);
+  const message = await openpgp.readMessage({ armoredMessage: await manager.locator("#encrypted-package").inputValue() });
+  const recipients = message.getEncryptionKeyIDs().map((id) => id.toHex());
+  expect(recipients).toContain(changed.subkeys[1].getKeyID().toHex());
+  expect(recipients).not.toContain(changed.subkeys[0].getKeyID().toHex());
+});
+
+test("every contact is listed by itself before it is restored, and the buttons stay in view", async ({ context, extensionId }) => {
+  const manager = await createIdentity(context, extensionId, "Pavel", PAVEL);
+  const { vault } = await createIdentityVault({ name: "Pavel", email: PAVEL }, PASSPHRASE);
+  const store = new ContactStore(new IDBFactory());
+  const people = [
+    ...Array.from({ length: 24 }, (_, index) => ({ name: `Person ${index + 10}`, email: `person${index + 10}@example.test` })),
+    { name: "Bob (bob@example.test), Carol", email: "someone@example.test" }, { name: "Zed\u202e", email: "zed@example.test" }
+  ];
+  for (const person of people) {
+    const { id, revision, key } = await store.create(person.name, person.email, await newKey({ ...person, name: "Name" }));
+    await store.setVerified(id, revision, key.fingerprint, true);
+  }
+  await startRestore(manager, { text: await createIdentityBackup(vault, PASSPHRASE, await store.exportBackup()) });
+  await expect(manager.locator("#confirmation-title")).toHaveText("Restore contacts too?");
+  await expect(manager.locator("#confirmation-message")).toContainText(`(${people.length})`);
+  const shown = people.map(({ name, email }) => ({ name: name.replace("\u202e", "\ufffd"), email }))
+    .sort((left, right) => left.name.localeCompare(right.name));
+  await expect(manager.locator(".contact-names .contact-name")).toHaveText(shown.map(({ name }) => name));
+  await expect(manager.locator(".contact-names .contact-email")).toHaveText(shown.map(({ email }) => email));
+  await expect(manager.locator("#confirm-vault-action")).toBeInViewport({ ratio: 1 });
+  await manager.locator(".contact-names li").last().scrollIntoViewIfNeeded();
+  await expect(manager.locator(".contact-names li").last()).toBeInViewport({ ratio: 1 });
+  await expect(manager.locator("#confirm-vault-action")).toBeInViewport({ ratio: 1 });
+});
+
+test("an older copy of a key is used without a subkey its owner has cancelled, also unsaved", async ({ context, extensionId }) => {
+  const manager = await createIdentity(context, extensionId, "Pavel", PAVEL);
+  const key = await generateIdentityKey(ALICE);
+  const old = key.toPublic().armor();
+  const changed = await key.addSubkey({ type: "ecc", curve: "curve25519Legacy" } as never);
+  changed.subkeys[0] = await changed.subkeys[0].revoke(changed.keyPacket as never);
+  await addContact(manager, changed.toPublic().armor(), { verify: false });
+  await manager.locator("#recipient-delete-contact").click();
+  await manager.locator("#confirm-vault-action").click();
+  await expect(status(manager)).toContainText("Contact deleted");
+
+  await manager.locator("#recipient-public-key").fill(old);
+  await manager.locator("#import-recipient-key").click();
+  await expect(status(manager)).toContainText("imported");
+  await manager.locator("#verify-recipient-key").click();
+  await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified this session");
   await manager.locator("#encrypt").click();
   await expect(manager.locator("#encrypted-package")).toHaveValue(/END PGP MESSAGE/);
   const message = await openpgp.readMessage({ armoredMessage: await manager.locator("#encrypted-package").inputValue() });
