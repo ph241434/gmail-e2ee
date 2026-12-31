@@ -1,0 +1,54 @@
+name: Prepare release
+
+# Started by hand. It builds the packages from main and leaves a DRAFT release, which nobody
+# else can see until the owner publishes it on the Releases page.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and test
+        run: npm run typecheck && npm test
+
+      - name: Package the extension
+        run: npm run package:extension
+
+      - name: Keep the Chrome Web Store package
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-web-store-package
+          path: dist-package/chrome-web-store-*.zip
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./extension/manifest.json').version")
+          zip="gmail-e2ee-$version.zip"
+          sha=$(sha256sum "dist-package/$zip" | cut -d' ' -f1)
+          {
+            echo "Educational prototype. It has not been independently audited, and it does not encrypt attachments or subject lines."
+            echo
+            echo "Download **$zip** and follow the [installation guide](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/INSTALL.md). The \"Source code\" files are not the extension."
+            echo
+            echo "SHA-256 of $zip: \`$sha\`"
+          } > notes.md
+          gh release create "v$version" "dist-package/$zip" --draft --target "$GITHUB_SHA" --title "Gmail E2EE $version" --notes-file notes.md
