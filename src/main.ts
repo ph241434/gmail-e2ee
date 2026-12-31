@@ -22,6 +22,7 @@ import { readMessage, rememberSentMessage } from "./contacts/readMessage";
 import { isSameSigner } from "./contacts/signers";
 import { createIdentityBackup, exportPrivateKey, importPrivateKey, restoreIdentityBackup } from "./pgp/identityBackup";
 import { formatFingerprint } from "./pgp/keys";
+import { RecoveryCodeError, type RecoveryCopy } from "./pgp/recovery";
 import { encryptMessage, getKeyIds, getMessageRecipientKeyIds } from "./pgp/message";
 import {
   deleteIdentityVault,
@@ -35,6 +36,9 @@ import { isPublicKeyVerified } from "./trust/publicKeyTrust";
 import { getVaultView, KeySession, type ActiveKeySource } from "./ui/keySession";
 import { ContactController } from "./ui/contactController";
 import { clearPassphraseProblem, explainPassphraseProblems, showPassphraseProblem } from "./ui/passphraseProblem";
+import {
+  recoverFromFileHtml, recoverLockedVaultHtml, RecoveryPanel, recoverySettingsHtml, renewRecoveryHtml
+} from "./ui/recoveryPanel";
 import { getSessionBridge, LockedMeanwhileError, type SessionChange, type UnlockAttempt } from "./ui/sessionBridge";
 
 const TEMPORARY_IDENTITY = { name: "Temporary identity", email: "temporary@example.invalid" };
@@ -124,9 +128,11 @@ app.innerHTML = `
         </div>
         <button id="vault-action" type="submit" disabled>Create identity</button>
       </form>
+      ${recoverLockedVaultHtml(passphraseAttributes)}
       <div id="identity-summary" class="identity-summary" hidden>
         <p><span id="identity-user-id" class="key-name"></span></p>
         <code id="identity-fingerprint" class="fingerprint-value" aria-label="Your OpenPGP fingerprint"></code>
+        <p id="recovery-status" class="form-note" hidden></p>
         <div class="button-row"><button id="copy-identity-key" class="secondary-button" type="button">Copy my public key</button></div>
       </div>
       <details id="advanced-key-options" class="advanced-options">
@@ -149,13 +155,15 @@ app.innerHTML = `
             <input id="confirm-passphrase" ${passphraseAttributes}>
           </div>
           <button id="change-passphrase" class="secondary-button" type="submit">Change passphrase</button>
-          <p class="form-note">Your keys, contacts and mail stay as they are, and you unlock again with the new passphrase. Backups you already have still open only with the passphrase they were made with. A forgotten passphrase cannot be recovered.</p>
+          <p class="form-note">Your keys, contacts and mail stay as they are, and you unlock again with the new passphrase. Backups you already have still open only with the passphrase they were made with. A forgotten passphrase can be replaced only with a recovery code that you set up beforehand.</p>
         </form>
+        ${recoverySettingsHtml(passphraseAttributes)}
         <form id="rotate-key-form" class="vault-controls" hidden>
           <div class="passphrase-field">
             <label for="rotate-passphrase">Vault passphrase, to rotate your key</label>
             <input id="rotate-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
           </div>
+          ${renewRecoveryHtml}
           <button id="rotate-key" class="secondary-button" type="submit">Rotate key</button>
         </form>
         <form id="replace-vault-form" class="vault-controls" hidden>
@@ -188,6 +196,7 @@ app.innerHTML = `
           </div>
           <button id="restore-backup" class="secondary-button" type="submit">Restore backup</button>
         </form>
+        ${recoverFromFileHtml(passphraseAttributes)}
         <form id="export-key-form" class="vault-controls" hidden>
           <div class="passphrase-field">
             <label for="export-passphrase">New passphrase for the exported key</label>
@@ -339,6 +348,18 @@ const contactController = new ContactController(session, {
   },
   status: setStatus,
   confirm: confirmAction
+});
+
+const recovery = new RecoveryPanel({
+  run: runOperation,
+  status: setStatus,
+  confirm: confirmAction,
+  download: (filename, text) => downloadText(filename, text, "application/json"),
+  savedVault: () => savedVault,
+  whileUnlocked,
+  storeVault,
+  focusVaultControl,
+  renderControls
 });
 
 vaultForm.addEventListener("submit", async (event) => {
@@ -544,7 +565,10 @@ encryptButton.addEventListener("click", async () => {
 rotateKeyForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (isBusy || !storageReady || session.source !== "vault") return;
+  const recoveryCode = recovery.readRenewalCode();
+  if (recoveryCode === false) return;
   const replaces = savedVault;
+  let wrongCode = false;
   const dropOldestRetiredKey = (session.identity?.retiredKeys.length ?? 0) >= IDENTITY_VAULT_MAX_RETIRED_KEYS;
   if (!await confirmAction("Rotate key?", dropOldestRetiredKey
     ? `This vault already keeps ${IDENTITY_VAULT_MAX_RETIRED_KEYS} earlier keys. Rotating again permanently removes the oldest, and mail encrypted to it can no longer be read. Download a backup first if you may need it.`
@@ -558,12 +582,20 @@ rotateKeyForm.addEventListener("submit", async (event) => {
     const attempt = await getSessionBridge().beginUnlock();
     const vault = await loadIdentityVault();
     if (vault === undefined) throw new Error("No saved identity was found in this browser.");
-    const rotated = await rotateIdentityVault(vault, rotatePassphraseInput.value, { dropOldestRetiredKey });
-    await storeAndActivate(rotated, replaces, attempt);
+    const passphrase = rotatePassphraseInput.value;
+    const renew = recoveryCode && await recovery.renew(recoveryCode).catch((error: unknown) => {
+      wrongCode = error instanceof RecoveryCodeError;
+      throw error;
+    });
+    const rotated = await rotateIdentityVault(vault, passphrase, { dropOldestRetiredKey });
+    await storeAndActivate({ ...rotated, ...(renew ? { renewed: await renew(rotated.identity) } : {}) }, replaces, attempt);
     advancedOptions.open = false;
-    setStatus("Key rotated. Share your new public key; your old key still opens earlier mail.");
+    await recovery.refresh();
+    setStatus(`Key rotated. Share your new public key; your old key still opens earlier mail.${
+      recovery.isOutdated() ? " Your recovery code is now out of date. Replace it under Advanced key options." : ""}`);
     focusVaultControl();
   });
+  if (wrongCode) recovery.explainRenewalProblem();
 });
 
 changePassphraseForm.addEventListener("submit", async (event) => {
@@ -731,13 +763,13 @@ async function createAndSaveVault(name: HTMLInputElement, email: HTMLInputElemen
  * `attempt`. `afterSaving` runs in between, and must not fail.
  */
 async function storeAndActivate(
-  { vault, identity }: { vault: IdentityVault; identity: UnlockedIdentity },
+  { vault, identity, renewed }: { vault: IdentityVault; identity: UnlockedIdentity; renewed?: { copy: RecoveryCopy; replaces: unknown } },
   replaces: unknown,
   attempt: UnlockAttempt,
   afterSaving?: () => Promise<void>
 ): Promise<void> {
   try {
-    await storeVault(vault, replaces);
+    await storeVault(vault, replaces, renewed);
     // Before unlocking, so that a lock in another window cannot get in the way of it.
     await afterSaving?.();
   } catch (error) {
@@ -774,8 +806,8 @@ async function shareAndActivate(identity: UnlockedIdentity, attempt: UnlockAttem
 }
 
 /** Saves a vault over `replaces`: the one that was saved when the user agreed to replace it. */
-async function storeVault(vault: IdentityVault, replaces: unknown): Promise<void> {
-  await orRefreshSavedVault(saveIdentityVault(vault, replaces));
+async function storeVault(vault: IdentityVault, replaces: unknown, renewed?: { copy: RecoveryCopy; replaces: unknown }): Promise<void> {
+  await orRefreshSavedVault(saveIdentityVault(vault, replaces, undefined, renewed));
   savedVault = vault;
 }
 
@@ -861,8 +893,9 @@ function summarizeContactRestore({ added, withdrawn, updated, different }: Conta
 function confirmVaultAction(action: "replace" | "delete"): Promise<boolean> {
   const label = action === "replace" ? "Replace vault" : "Delete vault";
   return confirmAction(`${label}?`, action === "replace"
-    ? "Your saved private key will be replaced. Messages encrypted to it can no longer be read."
-    : "Your encrypted identity will be deleted from this browser. Messages encrypted to it can no longer be read.", label);
+    ? "Your saved private key will be replaced. Messages encrypted to it can no longer be read." + recovery.replacementNote()
+    : "Your encrypted identity will be deleted from this browser. Messages encrypted to it can no longer be read." +
+      (recovery.isOn() ? " Its recovery copy is deleted too." : ""), label);
 }
 
 function confirmAction(title: string, message: string | HTMLElement[], label = "Delete contact"): Promise<boolean> {
@@ -887,6 +920,7 @@ function confirmAction(title: string, message: string | HTMLElement[], label = "
  */
 function activateIdentity(identity: UnlockedIdentity, source: ActiveKeySource): void {
   session.activate(identity, source);
+  recovery.reset();
   if (source === "ephemeral") {
     void getSessionBridge().clear().catch(() => setStatus("Temporary identity ready, but other windows could not be locked."));
   }
@@ -918,6 +952,7 @@ function clearActiveKeys(share = true): void {
   messageRecipients.textContent = "No message";
   decryptedMessageOutput.textContent = "Nothing decrypted yet";
   for (const card of cards) card.keyInput.value = "";
+  recovery.reset();
   clearSecretInputs();
   document.querySelectorAll<HTMLDetailsElement>("details").forEach((details) => { details.open = false; });
   renderTrust();
@@ -990,6 +1025,7 @@ function renderControls(): void {
   rotateKeyForm.hidden = !view.canRotateKey;
   rotateKeyButton.disabled = isBusy || !storageReady;
   rotatePassphraseInput.disabled = isBusy || rotateKeyForm.hidden || !storageReady;
+  recovery.render(view.mode, isBusy, storageReady);
   replaceVaultForm.hidden = !view.canReplaceVault && !view.canCreateInAdvanced;
   replaceVaultButton.textContent = view.canReplaceVault ? "Replace vault" : "Create vault";
   replaceVaultButton.disabled = isBusy || !storageReady;
@@ -1038,6 +1074,8 @@ async function runOperation(message: string, action: () => Promise<void>): Promi
     setStatus(formatError(error));
   } finally {
     clearSecretInputs();
+    // The saved vault may be another one now, and its recovery copy with it.
+    await recovery.refresh();
     isBusy = false;
     renderControls();
     if (pending.identity) void syncSharedIdentity();
@@ -1045,9 +1083,9 @@ async function runOperation(message: string, action: () => Promise<void>): Promi
   }
 }
 
-/** Clears every passphrase field and any pasted private key. */
+/** Clears every passphrase and recovery code field and any pasted private key. */
 function clearSecretInputs(): void {
-  document.querySelectorAll<HTMLInputElement>('input[type="password"]').forEach((input) => {
+  document.querySelectorAll<HTMLInputElement>('input[type="password"], .recovery-code-input').forEach((input) => {
     input.value = "";
     clearPassphraseProblem(input);
   });
@@ -1100,6 +1138,7 @@ function getElement<T extends HTMLElement>(id: string): T {
 async function initializeVault(): Promise<void> {
   try {
     savedVault = await loadIdentityVault();
+    await recovery.refresh();
     storageReady = true;
   } catch (error) {
     setStatus(formatError(error));
@@ -1215,6 +1254,12 @@ async function syncSharedIdentity(): Promise<void> {
       return;
     }
     savedVault = vault;
+    await recovery.refresh();
+    if (current !== syncCount || isBusy) {
+      pending.identity ||= isBusy;
+      releaseIdentity(shared);
+      return;
+    }
   }
   const active = session.source === "vault" ? session.identity : undefined;
   if (!shared || session.source === "ephemeral" || (active && isSameIdentity(active, shared))) {
@@ -1226,6 +1271,8 @@ async function syncSharedIdentity(): Promise<void> {
   setStatus("Unlocked from another window.");
 }
 
+// Turning recovery on or off in another window changes neither the vault nor the lock.
+window.addEventListener("focus", () => void recovery.refresh().then(renderControls));
 followOtherWindows();
 explainPassphraseProblems();
 renderTrust();

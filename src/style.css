@@ -66,6 +66,11 @@ details[open] > summary { margin-bottom: 10px; }
 /* Lined up along the top, so that a message of any length moves no field. */
 #change-passphrase-form { display: grid; align-items: start; }
 #change-passphrase-form > * { margin-bottom: 0; }
+#recovery-form .form-note, #confirm-recovery-form .form-note, #recovery-code { flex: 1 1 100%; }
+#recovery-code { min-height: 0; font-family: "Cascadia Mono", Consolas, monospace; font-size: 1.05rem; letter-spacing: 0.04em; }
+/* Wide enough for a whole code with its dashes. */
+.passphrase-field:has(> .recovery-code-input) { flex-basis: 380px; }
+input.recovery-code-input { min-height: 42px; font-family: "Cascadia Mono", Consolas, monospace; text-transform: uppercase; }
 .advanced-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .advanced-options .vault-controls { margin-top: 14px; }
 .public-key-section { padding: 20px 0; border-bottom: 1px solid #dce3ea; }
