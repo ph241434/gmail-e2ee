@@ -2,7 +2,7 @@
 // browser. The rules themselves are covered in tests/contactUpgrade.test.ts.
 import type { Page } from "@playwright/test";
 import { generateIdentityKey } from "../src/pgp/keys";
-import { addContact, createIdentity, expect, test } from "./fixtures";
+import { addContact, createIdentity, expect, openMessageTools, test } from "./fixtures";
 
 const DATABASE = "gmail-e2ee-openpgp-contacts";
 const ALICE = { name: "Alice", email: "alice@example.test" };
@@ -60,6 +60,7 @@ for (const version of [1, 2, 3]) {
     await manager.reload();
     await expect(manager.locator("#recipient-contact option")).toHaveText(["Unsaved key", `Alice (${ALICE.email})`]);
     expect(await savedVersion(manager)).toBe(4);
+    await openMessageTools(manager);
     await manager.locator("#recipient-contact").selectOption({ index: 1 });
     await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified contact");
     await expect(manager.locator("#recipient-fingerprint")).toHaveText(fingerprint);

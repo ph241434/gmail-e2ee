@@ -3,7 +3,7 @@
 import type { FrameLocator, Page } from "@playwright/test";
 import * as openpgp from "openpgp";
 import {
-  addContact, composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, ownPublicKey, PASSPHRASE,
+  addContact, composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, openMessageTools, ownPublicKey, PASSPHRASE,
   test, writeMessage
 } from "./fixtures";
 
@@ -358,9 +358,9 @@ test("9: a sender revoked during decryption is not shown as verified", async ({ 
   });
   await addContact(manager, armorOf(alice), { verify: true });
   const reader = await openManager(manager);
+  await openMessageTools(reader);
   await reader.locator("#sender-contact").selectOption({ index: 1 });
   await expect(reader.locator("#sender-trust-status")).toHaveText("Verified contact");
-  await reader.locator("#package-details > summary").click();
   await reader.locator("#encrypted-package").fill(armored);
   await reader.locator("#decrypt").click();
   await expect(reader.locator("#decrypted-message")).toHaveText("signed by a revoked key");
@@ -382,6 +382,7 @@ test("9: a message on screen is hidden when its sender's verification is withdra
   const manager = await createIdentity(context, extensionId, "First", ME);
   await addContact(manager, armorOf(await newKey(ALICE)), { verify: true });
   const reader = await openManager(manager);
+  await openMessageTools(reader);
   await showDecrypted(reader, "still on screen");
   await manager.locator("#verify-recipient-key").click();
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Unverified");

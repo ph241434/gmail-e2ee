@@ -3,7 +3,7 @@
 // so none of them depends on how fast the computer is.
 import type { FrameLocator, Page } from "@playwright/test";
 import {
-  composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, PASSPHRASE, test, viewerFrame
+  composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, openMessageTools, PASSPHRASE, test, viewerFrame
 } from "./fixtures";
 
 const ME = "pavel@example.test";
@@ -172,9 +172,9 @@ test("locking from another window discards what the key manager was encrypting o
   for (const action of ["encrypt", "decrypt"] as const) {
     await manager.reload();
     await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");
+    await openMessageTools(manager);
     await manager.locator("#plaintext").fill("discard me");
     if (action === "decrypt") {
-      await manager.locator("details:has(#encrypted-package) > summary").click();
       await manager.locator("#encrypted-package").fill(armored);
     }
     await manager.evaluate(() => {

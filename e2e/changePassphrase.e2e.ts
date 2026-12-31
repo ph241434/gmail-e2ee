@@ -132,14 +132,14 @@ test("nothing changes unless the current passphrase is right and the new one is 
   await manager.locator("#changed-passphrase").pressSequentially("!");
   await expect(manager.locator(".field-problem")).toHaveCount(0);
 
-  // The page is scrolled so far that the status line at the top cannot be seen.
+  // However far the page is scrolled, both the message and the status line are in view.
   await manager.setViewportSize({ width: 1280, height: 400 });
   await manager.locator("#change-passphrase-form").evaluate((form) => form.scrollIntoView({ block: "start" }));
   await submitChange(manager, "not the right passphrase", NEW);
   const wrong = "This is not the current passphrase. Nothing was changed.";
   await expect(manager.locator("#current-passphrase")).toHaveAccessibleDescription(wrong);
   await expect(manager.getByText(wrong)).toBeInViewport({ ratio: 1 });
-  await expect(manager.locator("#operation-status")).not.toBeInViewport();
+  await expect(manager.locator("#operation-status")).toBeInViewport({ ratio: 1 });
   await expect(manager.locator("#operation-status")).toHaveText(`The current passphrase was not right. ${NOT_CHANGED}`);
   await expect(manager.locator("#current-passphrase")).toHaveAttribute("aria-invalid", "true");
   await expect(manager.locator(".field-problem")).toHaveCount(1);

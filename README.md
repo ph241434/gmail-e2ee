@@ -22,9 +22,10 @@ Implemented:
 - the contact email must be one of the key's self-signed user IDs
 - mail signed only with a replaced key is refused, unless this browser verified that exact message before the key was replaced
 - tested round trips with a real GnuPG in both directions
+- a setup guide in the key manager, from the first identity to the first verified contact
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 272 unit tests, plus 100 browser tests that load the built extension into Chromium
+- 281 unit tests, plus 104 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -43,16 +44,16 @@ The costs: the private key lives as bytes in JavaScript memory instead of a non-
 
 ## Architecture
 
-The app runs in the browser with TypeScript, Vite and OpenPGP.js. Each user has one identity key that both signs and decrypts. Two cards choose which public keys are in use:
+The app runs in the browser with TypeScript, Vite and OpenPGP.js. Each user has one identity key that both signs and decrypts. Two choices, under **Encrypt or decrypt without Gmail**, set which public keys are in use:
 
 - **Encrypt to** (recipient): the key a new message is encrypted for.
 - **Expected signer** (sender): the key a message being read must be signed by.
 
-After unlock, both cards hold your own key, so you can try a full round trip immediately. Your own key is trusted automatically because it came out of your own vault.
+After unlock, both are set to your own key, so you can try a full round trip immediately. Your own key is trusted automatically because it came out of your own vault.
 
 ### Sending
 
-1. The recipient card's key must be verified (or be your own).
+1. The chosen recipient's key must be verified (or be your own).
 2. For a saved contact, the stored record is re-read and must still be verified for this exact fingerprint.
 3. OpenPGP.js creates a literal data packet, signs it with your Ed25519 key, then encrypts the signed message with a fresh AES-256 session key.
 4. The session key is wrapped separately for the recipient's Cv25519 subkey and for your own, so your sent copy stays readable.
@@ -138,13 +139,13 @@ Fingerprints are OpenPGP fingerprints (40 hex digits for v4 keys), shown in the 
 
 `resolveRecipients` in `src/contacts/recipients.ts` turns a list of addresses into keys. An address is ready only if it is your own or a saved contact whose current key is verified. If any address is unknown, unverified, or has a changed, expired or revoked key, nothing is encrypted and each problem is listed. Sending to some recipients while silently leaving one out would be worse than stopping.
 
-In the demo page, the **Encrypt to** card supplies the main recipient and **Also send to** takes more addresses.
+In the key manager, under **Encrypt or decrypt without Gmail**, the **Encrypt to** list supplies the main recipient and **Also send to** takes more addresses.
 
 ## Interoperability
 
 `tests/gpgInterop.test.ts` drives a real `gpg` binary: GnuPG generates a key, decrypts a message from this app and validates its signature, and encrypts a signed message that this app decrypts and verifies. It also imports a private key exported by this app, and this app imports one exported by GnuPG. The test skips itself when `gpg` is not on PATH. GitHub's Ubuntu runners include it, and on Windows the copy in Git for Windows works.
 
-To try it by hand, copy your public key with **Copy my public key**, import it with `gpg --import`, and paste any message from **Encrypted message (OpenPGP)** into `gpg --decrypt`.
+To try it by hand, copy your public key with **Copy my public key**, import it with `gpg --import`, and paste a message made under **Encrypt or decrypt without Gmail** into `gpg --decrypt`.
 
 **Known issue: exported private keys and GnuPG 2.4.8 on Ubuntu 26.04.** That build (GnuPG 2.4.8 with libgcrypt 1.12.0, also what the CI runner has) does not reliably accept a private key exported by this app. The same key file is accepted or rejected, with "Bad passphrase" or with "Bad secret key" for the encryption subkey, depending on things that have nothing to do with the key, such as the length of the path to GnuPG's home folder. That points to a defect on the GnuPG side, but the cause has not been found, and the same GnuPG handles keys it exported itself. GnuPG 2.4.7 with libgcrypt 1.9.4 (the copy in Git for Windows) accepts this app's keys. Messages, public keys, and importing a GnuPG key into this app are not affected. The test for exported keys is skipped on the affected build.
 
@@ -232,9 +233,9 @@ npm run test:e2e
 ```
 
 1. Enter your name, email and a passphrase, then select **Create identity**. On a later visit, enter the passphrase and select **Unlock**.
-2. Select **Sign and encrypt**, then **Decrypt and verify**, to try a round trip to yourself.
-3. To write to someone else, open **Public key text** on the **Encrypt to** card, paste their armored public key, select **Import recipient key**, optionally **Save as contact**, compare the fingerprint with them, and tick the checkbox. To include more people, list the emails of other verified contacts in **Also send to**.
-4. To read their reply, import their key on the **Expected signer** card the same way, paste their message, and select **Decrypt and verify**.
+2. Open **Encrypt or decrypt without Gmail**, write a message, and select **Sign and encrypt**, then **Decrypt and verify**, to try a round trip to yourself.
+3. To write to someone else, select **Add a contact**, paste their armored public key, select **Import public key**, then **Save as contact**. Compare the fingerprint with them and tick the checkbox. To include more people, list the emails of other verified contacts in **Also send to**.
+4. To read their reply, choose them under **Expected signer**, paste their message, and select **Decrypt and verify**.
 
 Under **Advanced key options** you can use a temporary identity that is never saved, change your passphrase, rotate your key, or replace or delete the saved vault. Under **Backup and import** you can download or restore a backup, export your key for other OpenPGP apps, or import a key you already have.
 
@@ -276,6 +277,7 @@ src/
   trust/publicKeyTrust.ts       session-only verification state
   ui/
     contactController.ts        contact pickers, editors and history
+    setupGuide.ts               the steps of the setup guide, and what it remembers
     keySession.ts               active identity and card bindings
     sessionBridge.ts            hook for sharing the unlocked identity between pages
   main.ts                       page layout and workflow

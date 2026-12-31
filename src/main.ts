@@ -34,6 +34,7 @@ import type { PreparedRestore } from "./storage/contactStorage";
 import { isPublicKeyVerified } from "./trust/publicKeyTrust";
 import { getVaultView, KeySession, type ActiveKeySource } from "./ui/keySession";
 import { ContactController } from "./ui/contactController";
+import { getGuideProgress, guideMemory, type GuideStep } from "./ui/setupGuide";
 import { clearPassphraseProblem, explainPassphraseProblems, showPassphraseProblem } from "./ui/passphraseProblem";
 import { getSessionBridge, LockedMeanwhileError, type SessionChange, type UnlockAttempt } from "./ui/sessionBridge";
 
@@ -81,41 +82,90 @@ function identityFields(prefix: string): string {
     </div>`;
 }
 
-function keyCard(slot: "recipient" | "sender", role: string, textLabel: string, importLabel: string): string {
+function keyCard(slot: "recipient" | "sender", textLabel: string, emptyName: string): string {
   return `
     <article class="key-card">
       <div class="key-heading">
-        <h3><span id="${slot}-key-name" class="key-name"></span><span>${role}</span></h3>
+        <h3><span id="${slot}-key-name" class="key-name">${emptyName}</span><span id="${slot}-key-email"></span></h3>
         <span id="${slot}-trust-status" class="trust-status">Unverified</span>
       </div>
-      <div id="${slot}-contact-picker" class="contact-picker"></div>
+      <p id="${slot}-key-warning" class="key-warning" role="alert" hidden></p>
+      <div id="${slot}-compare" class="compare-guide" hidden>
+        <h4>Check that this key is really theirs</h4>
+        <ol>
+          <li>Call them or meet them. Do not ask by email, because whoever can swap a key in an email can also fake the answer.</li>
+          <li>Ask them to read out their own fingerprint. In Gmail E2EE it is under <strong>Your identity</strong>.</li>
+          <li>Compare every group with the fingerprint below. If anything differs, do not tick the box. Ask for their key again.</li>
+        </ol>
+      </div>
+      <span class="fingerprint-label">Fingerprint</span>
       <code id="${slot}-fingerprint" class="fingerprint-value" aria-label="OpenPGP fingerprint">No key loaded</code>
       <label class="trust-checkbox" for="verify-${slot}-key">
         <input id="verify-${slot}-key" type="checkbox" disabled>
         <span id="${slot}-verification-label"></span>
       </label>
       <details id="${slot}-key-details" class="key-details">
-        <summary>Public key text</summary>
+        <summary>Public key and contact details</summary>
         <label for="${slot}-public-key">${textLabel}</label>
-        <textarea id="${slot}-public-key" class="public-key-input" spellcheck="false" placeholder="Paste an armored OpenPGP public key"></textarea>
+        <textarea id="${slot}-public-key" class="public-key-input" spellcheck="false" placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----"></textarea>
         <div class="button-row">
-          <button id="copy-${slot}-key" class="secondary-button" type="button" disabled>Copy public key</button>
-          <button id="import-${slot}-key" type="button" disabled>${importLabel}</button>
+          <button id="import-${slot}-key" type="button" disabled>Import public key</button>
+          <button id="copy-${slot}-key" class="secondary-button" type="button" disabled>Copy this key</button>
         </div>
         <div id="${slot}-contact-editor"></div>
       </details>
     </article>`;
 }
 
-app.innerHTML = `
-  <main class="app-shell">
-    <header class="masthead">
-      <h1>Gmail E2EE</h1>
-      <span id="vault-status" class="status-badge" role="status">Checking vault...</span>
-    </header>
-    <p id="operation-status" class="operation-status" role="status" aria-live="polite" aria-atomic="true">Ready</p>
+function guideStep(step: GuideStep, title: string, text: string, actions = ""): string {
+  return `
+    <li id="guide-${step}" class="guide-step">
+      <h3>${title}<span class="visually-hidden guide-state"></span></h3>
+      <p>${text}</p>
+      ${actions && `<div class="guide-actions">${actions}</div>`}
+    </li>`;
+}
 
-    <section class="key-vault-section" aria-label="Identity vault">
+app.innerHTML = `
+  <header class="app-header">
+    <div class="app-header-content">
+      <div class="masthead">
+        <h1>
+          <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 0 1 6 0v3H9Zm3 3a1.5 1.5 0 0 1 1 2.6V18h-2v-2.4a1.5 1.5 0 0 1 1-2.6Z"/></svg>
+          Gmail E2EE
+        </h1>
+        <div class="masthead-actions">
+          <button id="show-guide" class="link-button" type="button" hidden>Show setup guide</button>
+          <span id="vault-status" class="status-badge" role="status">Checking vault...</span>
+        </div>
+      </div>
+      <p id="operation-status" class="operation-status" role="status" aria-live="polite" aria-atomic="true">Ready</p>
+    </div>
+  </header>
+  <main class="app-shell">
+    <section id="setup-guide" class="panel guide" aria-labelledby="guide-heading" hidden>
+      <div class="panel-heading">
+        <h2 id="guide-heading">Get started</h2>
+        <button id="hide-guide" class="link-button" type="button">Hide guide</button>
+      </div>
+      <ol id="guide-steps" class="guide-steps">
+        ${guideStep("identity", "Create your identity", "Use the address you send mail from, and a passphrase you will remember.")}
+        ${guideStep("backup", "Download a backup", "If this browser loses its data and you have no backup, your encrypted mail can no longer be read.",
+          '<button id="guide-to-backup" type="button">Make a backup</button>')}
+        ${guideStep("contact", "Add a contact", "Send each other your public keys. Email is fine for this. Then add theirs here.",
+          '<button id="guide-to-contact" type="button">Add their key</button><button id="guide-copy-key" class="secondary-button" type="button">Copy my public key</button>')}
+        ${guideStep("verify", "Compare fingerprints", "Call or meet your contact and compare fingerprints. Only then can you write to them.",
+          '<button id="guide-to-verify" type="button">Compare now</button>')}
+      </ol>
+      <p id="guide-finished" class="guide-finished" hidden>You are ready. In Gmail, start a message to a verified contact and choose <strong>Encrypt with Gmail E2EE</strong>. Subject lines and attachments are not encrypted.</p>
+    </section>
+
+    <section id="identity-section" class="panel key-vault-section" aria-labelledby="identity-heading">
+      <h2 id="identity-heading">Your identity</h2>
+      <div id="data-notice" class="data-notice" hidden>
+        <p><strong>Your data stays in this browser.</strong> Gmail E2EE keeps your name, email address, keys and contacts here. On Gmail pages it reads the sender, the recipients and encrypted messages, so that it can encrypt and decrypt. It sends nothing to the developer or to any other service.</p>
+        <p>By creating, restoring or importing an identity, you agree to this.</p>
+      </div>
       <form id="vault-form" class="vault-controls">
         <div id="identity-fields" class="vault-controls">${identityFields("identity")}</div>
         <div id="passphrase-field" class="passphrase-field">
@@ -124,113 +174,177 @@ app.innerHTML = `
         </div>
         <button id="vault-action" type="submit" disabled>Create identity</button>
       </form>
+      <div id="setup-notes" class="setup-notes" hidden>
+        <p class="form-note">The passphrase needs at least ${IDENTITY_VAULT_MIN_PASSPHRASE_LENGTH} characters. Several unrelated words work well. Nobody can reset it for you.</p>
+        <p class="form-note">Used Gmail E2EE before? <button id="go-to-restore" class="link-button" type="button">Restore a backup instead</button></p>
+      </div>
       <div id="identity-summary" class="identity-summary" hidden>
         <p><span id="identity-user-id" class="key-name"></span></p>
+        <span class="fingerprint-label">Your fingerprint. Read it out when a contact checks your key.</span>
         <code id="identity-fingerprint" class="fingerprint-value" aria-label="Your OpenPGP fingerprint"></code>
-        <div class="button-row"><button id="copy-identity-key" class="secondary-button" type="button">Copy my public key</button></div>
+        <div class="button-row"><button id="copy-identity-key" type="button">Copy my public key</button></div>
       </div>
-      <details id="advanced-key-options" class="advanced-options">
-        <summary>Advanced key options</summary>
-        <div class="advanced-actions">
-          <button id="generate-keys" class="secondary-button" type="button">Use a temporary identity</button>
-          <button id="delete-vault" class="danger-button" type="button" hidden>Delete vault</button>
-        </div>
-        <form id="change-passphrase-form" class="vault-controls" hidden>
-          <div class="passphrase-field">
-            <label for="current-passphrase">Current vault passphrase</label>
-            <input id="current-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
-          </div>
-          <div class="passphrase-field">
-            <label for="changed-passphrase">New passphrase</label>
-            <input id="changed-passphrase" ${passphraseAttributes}>
-          </div>
-          <div class="passphrase-field">
-            <label for="confirm-passphrase">New passphrase again</label>
-            <input id="confirm-passphrase" ${passphraseAttributes}>
-          </div>
-          <button id="change-passphrase" class="secondary-button" type="submit">Change passphrase</button>
-          <p class="form-note">Your keys, contacts and mail stay as they are, and you unlock again with the new passphrase. Backups you already have still open only with the passphrase they were made with. A forgotten passphrase cannot be recovered.</p>
-        </form>
-        <form id="rotate-key-form" class="vault-controls" hidden>
-          <div class="passphrase-field">
-            <label for="rotate-passphrase">Vault passphrase, to rotate your key</label>
-            <input id="rotate-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
-          </div>
-          <button id="rotate-key" class="secondary-button" type="submit">Rotate key</button>
-        </form>
-        <form id="replace-vault-form" class="vault-controls" hidden>
-          ${identityFields("replace")}
-          <div class="passphrase-field">
-            <label for="new-vault-passphrase">New vault passphrase</label>
-            <input id="new-vault-passphrase" ${passphraseAttributes}>
-          </div>
-          <button id="replace-vault" type="submit">Replace vault</button>
-        </form>
-      </details>
       <details id="backup-options" class="advanced-options">
         <summary>Backup and import</summary>
-        <form id="download-backup-form" class="vault-controls" hidden>
-          <div class="passphrase-field">
-            <label for="backup-passphrase">Vault passphrase, to seal the backup</label>
-            <input id="backup-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
-          </div>
-          <button id="download-backup" class="secondary-button" type="submit">Download backup</button>
-          <p class="form-note">Holds your keys and your contacts, with their verification, revocations and key history. It opens only with this passphrase.</p>
-        </form>
-        <form id="restore-backup-form" class="vault-controls">
-          <div class="passphrase-field">
-            <label for="restore-file">Backup file to restore</label>
-            <input id="restore-file" type="file" accept=".json,application/json" required>
-          </div>
-          <div class="passphrase-field">
-            <label for="restore-passphrase">Vault passphrase of that backup</label>
-            <input id="restore-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
-          </div>
-          <button id="restore-backup" class="secondary-button" type="submit">Restore backup</button>
-        </form>
-        <form id="export-key-form" class="vault-controls" hidden>
-          <div class="passphrase-field">
-            <label for="export-passphrase">New passphrase for the exported key</label>
-            <input id="export-passphrase" ${passphraseAttributes}>
-          </div>
-          <button id="export-key" class="secondary-button" type="submit">Export private key</button>
-        </form>
-        <form id="import-key-form" class="import-key-form">
-          <label for="import-key-text">Existing OpenPGP private key to import</label>
-          <textarea id="import-key-text" class="public-key-input" spellcheck="false" autocomplete="off" required
-            placeholder="-----BEGIN PGP PRIVATE KEY BLOCK-----"></textarea>
-          <div class="vault-controls">
+        <div class="option">
+          <h3>Download a backup</h3>
+          <form id="download-backup-form" class="vault-controls" hidden>
             <div class="passphrase-field">
-              <label for="import-key-passphrase">Passphrase of that key, if it has one</label>
-              <input id="import-key-passphrase" type="password" maxlength="1024" autocomplete="off" autocapitalize="none" spellcheck="false">
+              <label for="backup-passphrase">Vault passphrase, to seal the backup</label>
+              <input id="backup-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
+            </div>
+            <button id="download-backup" class="secondary-button" type="submit">Download backup</button>
+            <p class="form-note">Holds your keys and your contacts, with their verification, revocations and key history. It opens only with this passphrase.</p>
+          </form>
+        </div>
+        <div class="option">
+          <h3>Restore a backup</h3>
+          <form id="restore-backup-form" class="vault-controls">
+            <div class="passphrase-field">
+              <label for="restore-file">Backup file to restore</label>
+              <input id="restore-file" type="file" accept=".json,application/json" required>
             </div>
             <div class="passphrase-field">
-              <label for="import-vault-passphrase">New vault passphrase</label>
-              <input id="import-vault-passphrase" ${passphraseAttributes}>
+              <label for="restore-passphrase">Vault passphrase of that backup</label>
+              <input id="restore-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
             </div>
-            <button id="import-key" class="secondary-button" type="submit">Import key</button>
-          </div>
-        </form>
+            <button id="restore-backup" class="secondary-button" type="submit">Restore backup</button>
+          </form>
+        </div>
+        <div class="option">
+          <h3>Export your private key</h3>
+          <p class="form-note">For use in another OpenPGP app, such as GnuPG or Thunderbird. Keep the file as safe as the key itself.</p>
+          <form id="export-key-form" class="vault-controls" hidden>
+            <div class="passphrase-field">
+              <label for="export-passphrase">New passphrase for the exported key</label>
+              <input id="export-passphrase" ${passphraseAttributes}>
+            </div>
+            <button id="export-key" class="secondary-button" type="submit">Export private key</button>
+          </form>
+        </div>
+        <div class="option">
+          <h3>Import a private key</h3>
+          <p class="form-note">Use a key you already have from another OpenPGP app as your identity here.</p>
+          <form id="import-key-form" class="import-key-form">
+            <label for="import-key-text">Existing OpenPGP private key to import</label>
+            <textarea id="import-key-text" class="public-key-input" spellcheck="false" autocomplete="off" required
+              placeholder="-----BEGIN PGP PRIVATE KEY BLOCK-----"></textarea>
+            <div class="vault-controls">
+              <div class="passphrase-field">
+                <label for="import-key-passphrase">Passphrase of that key, if it has one</label>
+                <input id="import-key-passphrase" type="password" maxlength="1024" autocomplete="off" autocapitalize="none" spellcheck="false">
+              </div>
+              <div class="passphrase-field">
+                <label for="import-vault-passphrase">New vault passphrase</label>
+                <input id="import-vault-passphrase" ${passphraseAttributes}>
+              </div>
+              <button id="import-key" class="secondary-button" type="submit">Import key</button>
+            </div>
+          </form>
+        </div>
+      </details>
+      <details id="advanced-key-options" class="advanced-options">
+        <summary>Advanced key options</summary>
+        <div class="option">
+          <h3>Change passphrase</h3>
+          <form id="change-passphrase-form" class="vault-controls" hidden>
+            <div class="passphrase-field">
+              <label for="current-passphrase">Current vault passphrase</label>
+              <input id="current-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
+            </div>
+            <div class="passphrase-field">
+              <label for="changed-passphrase">New passphrase</label>
+              <input id="changed-passphrase" ${passphraseAttributes}>
+            </div>
+            <div class="passphrase-field">
+              <label for="confirm-passphrase">New passphrase again</label>
+              <input id="confirm-passphrase" ${passphraseAttributes}>
+            </div>
+            <button id="change-passphrase" class="secondary-button" type="submit">Change passphrase</button>
+            <p class="form-note">Your keys, contacts and mail stay as they are, and you unlock again with the new passphrase. Backups you already have still open only with the passphrase they were made with. A forgotten passphrase cannot be recovered.</p>
+          </form>
+        </div>
+        <div class="option">
+          <h3>Rotate key</h3>
+          <p class="form-note">Replaces your key with a new one and keeps the old one for reading earlier mail. Your contacts then need your new public key.</p>
+          <form id="rotate-key-form" class="vault-controls" hidden>
+            <div class="passphrase-field">
+              <label for="rotate-passphrase">Vault passphrase, to rotate your key</label>
+              <input id="rotate-passphrase" ${passphraseAttributes.replace("new-password", "current-password")}>
+            </div>
+            <button id="rotate-key" class="secondary-button" type="submit">Rotate key</button>
+          </form>
+        </div>
+        <div class="option">
+          <h3>Start a new identity</h3>
+          <p class="form-note">Creates a new key under the name and address you enter here. A saved identity is replaced, and mail encrypted to it can no longer be read.</p>
+          <form id="replace-vault-form" class="vault-controls" hidden>
+            ${identityFields("replace")}
+            <div class="passphrase-field">
+              <label for="new-vault-passphrase">New vault passphrase</label>
+              <input id="new-vault-passphrase" ${passphraseAttributes}>
+            </div>
+            <button id="replace-vault" type="submit">Replace vault</button>
+          </form>
+        </div>
+        <div class="option">
+          <h3>Use a temporary identity</h3>
+          <p class="form-note">For trying things out. It is never saved, and is gone when you close this page.</p>
+          <button id="generate-keys" class="secondary-button" type="button">Use a temporary identity</button>
+        </div>
+        <div class="option">
+          <h3>Delete vault</h3>
+          <p class="form-note">Removes your identity from this browser. Without a backup, mail encrypted to it can never be read again.</p>
+          <button id="delete-vault" class="danger-button" type="button" hidden>Delete vault</button>
+        </div>
       </details>
     </section>
 
-    <section class="public-key-section" aria-labelledby="public-key-heading">
-      <h2 id="public-key-heading">Key verification</h2>
-      <div class="public-key-grid">
-        ${keyCard("recipient", "Encrypt to", "Recipient OpenPGP public key", "Import recipient key")}
-        ${keyCard("sender", "Expected signer", "Sender OpenPGP public key", "Import sender key")}
+    <section id="contacts-section" class="panel" aria-labelledby="contacts-heading">
+      <div class="panel-heading">
+        <h2 id="contacts-heading">Contacts</h2>
+        <button id="add-contact" class="secondary-button" type="button">Add a contact</button>
+      </div>
+      <div id="contact-notices"></div>
+      <div class="contacts-layout">
+        <div>
+          <ul id="contact-list" class="contact-list" aria-label="Saved contacts"></ul>
+          <p id="contact-list-empty" class="form-note" hidden>No contacts yet. Add someone's public key to write to them.</p>
+        </div>
+        ${keyCard("recipient", "Their public key", "New contact")}
       </div>
     </section>
 
-    <section class="message-section" aria-labelledby="message-heading">
-      <h2 id="message-heading">Message</h2>
+    <details id="message-tools" class="panel message-tools">
+      <summary>Encrypt or decrypt without Gmail</summary>
+      <p class="form-note">For other mail programs: write here and copy the encrypted text, or paste an encrypted message you received.</p>
+      <h3>Write</h3>
       <div class="workspace-grid">
         <div class="message-column">
           <label for="plaintext">Message to send</label>
-          <textarea id="plaintext" spellcheck="false" writingsuggestions="false">Meet me at 4 PM.</textarea>
+          <textarea id="plaintext" spellcheck="false" writingsuggestions="false" placeholder="Write your message"></textarea>
+        </div>
+        <div class="message-column">
+          <div id="recipient-contact-picker" class="contact-picker"></div>
+          <p id="message-target" class="form-note"></p>
           <label for="extra-recipients" class="spaced-label">Also send to (emails of verified contacts)</label>
           <input id="extra-recipients" type="text" spellcheck="false" autocomplete="off" placeholder="alice@example.com, bob@example.com">
           <button id="encrypt" type="button" disabled>Sign and encrypt</button>
+        </div>
+      </div>
+      <div id="package-details" class="package-details">
+        <div class="package-heading">
+          <h3><label for="encrypted-package">Encrypted message</label></h3>
+          <button id="copy-package" class="secondary-button" type="button" disabled>Copy encrypted message</button>
+        </div>
+        <textarea id="encrypted-package" spellcheck="false" placeholder="-----BEGIN PGP MESSAGE----- appears here, or paste one from GnuPG, Thunderbird, Proton, or Mailvelope"></textarea>
+        <p class="form-note">Encrypted to: <span id="message-recipients">No message</span></p>
+      </div>
+      <h3>Read</h3>
+      <div class="workspace-grid">
+        <div class="message-column">
+          <div id="sender-contact-picker" class="contact-picker"></div>
+          ${keyCard("sender", "Sender's public key", "Sender")}
         </div>
         <div class="message-column">
           <label for="decrypted-message">Decrypted message</label>
@@ -238,19 +352,7 @@ app.innerHTML = `
           <button id="decrypt" type="button" disabled>Decrypt and verify</button>
         </div>
       </div>
-      <details id="package-details" class="package-details">
-        <summary>Encrypted message (OpenPGP)</summary>
-        <div class="package-heading">
-          <label for="encrypted-package">Armored OpenPGP message</label>
-          <button id="tamper-ciphertext" class="secondary-button" type="button" disabled>Tamper ciphertext</button>
-        </div>
-        <textarea id="encrypted-package" spellcheck="false" placeholder="-----BEGIN PGP MESSAGE----- appears here, or paste one from GnuPG, Thunderbird, Proton, or Mailvelope"></textarea>
-        <dl class="field-list" aria-label="Message details">
-          <div><dt>Encrypted to</dt><dd id="message-recipients">No message</dd></div>
-          <div><dt>Format</dt><dd>Signed, then encrypted (RFC 9580, v4 keys): one session key wrapped per recipient, including you</dd></div>
-        </dl>
-      </details>
-    </section>
+    </details>
   </main>
   <dialog id="vault-confirmation" aria-labelledby="confirmation-title" aria-describedby="confirmation-message">
     <h2 id="confirmation-title"></h2>
@@ -308,7 +410,7 @@ const generateKeysButton = getElement<HTMLButtonElement>("generate-keys");
 const deleteVaultButton = getElement<HTMLButtonElement>("delete-vault");
 const encryptButton = getElement<HTMLButtonElement>("encrypt");
 const decryptButton = getElement<HTMLButtonElement>("decrypt");
-const tamperCiphertextButton = getElement<HTMLButtonElement>("tamper-ciphertext");
+const copyPackageButton = getElement<HTMLButtonElement>("copy-package");
 const plaintextInput = getElement<HTMLTextAreaElement>("plaintext");
 const encryptedPackageInput = getElement<HTMLTextAreaElement>("encrypted-package");
 const messageRecipients = getElement<HTMLElement>("message-recipients");
@@ -319,6 +421,17 @@ const confirmationDialog = getElement<HTMLDialogElement>("vault-confirmation");
 const confirmationTitle = getElement<HTMLHeadingElement>("confirmation-title");
 const confirmationMessage = getElement<HTMLDivElement>("confirmation-message");
 const confirmVaultActionButton = getElement<HTMLButtonElement>("confirm-vault-action");
+
+const identitySection = getElement<HTMLElement>("identity-section");
+const dataNotice = getElement<HTMLDivElement>("data-notice");
+const setupNotes = getElement<HTMLDivElement>("setup-notes");
+const contactsSection = getElement<HTMLElement>("contacts-section");
+const addContactButton = getElement<HTMLButtonElement>("add-contact");
+const messageTools = getElement<HTMLDetailsElement>("message-tools");
+const setupGuide = getElement<HTMLElement>("setup-guide");
+const showGuideButton = getElement<HTMLButtonElement>("show-guide");
+const guideCopyKeyButton = getElement<HTMLButtonElement>("guide-copy-key");
+const backupOptions = getElement<HTMLDetailsElement>("backup-options");
 
 const cards = (["recipient", "sender"] as const).map((slot) => ({
   slot,
@@ -393,6 +506,7 @@ downloadBackupForm.addEventListener("submit", async (event) => {
       throw error;
     }
     downloadText(`gmail-e2ee-backup-${(vault as IdentityVault).fingerprint.slice(-8)}.json`, backup, "application/json");
+    guideMemory.setBackedUp((vault as IdentityVault).fingerprint);
     setStatus(`Backup downloaded with your identity and ${countContacts(contacts.contacts.length)}. It opens only with your vault passphrase, so keep both.` +
       (damaged ? ` Left out because damaged: ${countContacts(damaged)}.` : ""));
   });
@@ -450,6 +564,7 @@ restoreBackupForm.addEventListener("submit", async (event) => {
       throw new Error(`${formatError(error)} ${contactResult}`);
     }
     restoreFileInput.value = "";
+    guideMemory.setBackedUp(restored.vault.fingerprint);
     await contactController.refresh();
     setStatus(`Backup restored and unlocked. ${contactResult}`);
     focusVaultControl();
@@ -597,6 +712,8 @@ changePassphraseForm.addEventListener("submit", async (event) => {
       await getSessionBridge().commitAndLock(attempt, async () => {
         await storeVault(resealed, replaces);
         saved = true;
+        // Earlier backups need the old passphrase, so the guide asks for a new one.
+        guideMemory.setBackedUp(undefined);
       });
     } catch (error) {
       if (!saved) {
@@ -657,24 +774,7 @@ decryptButton.addEventListener("click", async () => {
   });
 });
 
-tamperCiphertextButton.addEventListener("click", () => {
-  if (isBusy) return;
-  const lines = encryptedPackageInput.value.split("\n");
-  // Flip one Base64 character in the middle of the armored body.
-  const bodyLines = lines.map((line, index) => ({ line, index }))
-    .filter(({ line }) => line.length > 20 && !line.startsWith("-----") && !line.includes(":"));
-  const target = bodyLines[Math.floor(bodyLines.length / 2)];
-  if (!target) {
-    setStatus("No armored message to tamper with.");
-    return;
-  }
-  const position = Math.floor(target.line.length / 2);
-  const replacement = target.line[position] === "A" ? "B" : "A";
-  lines[target.index] = `${target.line.slice(0, position)}${replacement}${target.line.slice(position + 1)}`;
-  encryptedPackageInput.value = lines.join("\n");
-  decryptedMessageOutput.textContent = "Nothing decrypted yet";
-  setStatus("Ciphertext changed. Decryption should now fail.");
-});
+copyPackageButton.addEventListener("click", () => void copyText(encryptedPackageInput.value, "Encrypted message copied."));
 
 encryptedPackageInput.addEventListener("input", () => {
   decryptedMessageOutput.textContent = "Nothing decrypted yet";
@@ -707,8 +807,44 @@ for (const card of cards) {
   });
 }
 
-copyIdentityKeyButton.addEventListener("click", () => {
-  if (session.identity) void copyText(session.identity.publicKey.armoredKey, "Your public key was copied. Share it, then compare fingerprints.");
+for (const button of [copyIdentityKeyButton, guideCopyKeyButton]) {
+  button.addEventListener("click", () => {
+    if (session.identity) void copyText(session.identity.publicKey.armoredKey, "Your public key was copied. Share it, then compare fingerprints.");
+  });
+}
+
+/** Opens a closed part of the page and puts the user at the field they need there. */
+function goTo(section: HTMLDetailsElement, field: HTMLElement): void {
+  section.open = true;
+  field.focus();
+  field.scrollIntoView({ block: "center" });
+}
+
+async function startNewContact(): Promise<void> {
+  if (isBusy) return;
+  await contactController.startNewContact();
+  goTo(getElement<HTMLDetailsElement>("recipient-key-details"), getElement("recipient-public-key"));
+}
+
+getElement("go-to-restore").addEventListener("click", () => goTo(backupOptions, restoreFileInput));
+getElement("guide-to-backup").addEventListener("click", () => goTo(backupOptions, backupPassphraseInput));
+getElement("guide-to-contact").addEventListener("click", () => void startNewContact());
+addContactButton.addEventListener("click", () => void startNewContact());
+getElement("guide-to-verify").addEventListener("click", async () => {
+  if (isBusy) return;
+  await contactController.showFirstUnverified();
+  getElement("recipient-trust-status").scrollIntoView({ block: "center" });
+  getElement("verify-recipient-key").focus({ preventScroll: true });
+});
+getElement("hide-guide").addEventListener("click", () => {
+  guideMemory.hidden = true;
+  renderGuide();
+  showGuideButton.focus();
+});
+showGuideButton.addEventListener("click", () => {
+  guideMemory.hidden = false;
+  renderGuide();
+  getElement("hide-guide").focus();
 });
 
 async function createAndSaveVault(name: HTMLInputElement, email: HTMLInputElement, passphrase: HTMLInputElement): Promise<void> {
@@ -919,7 +1055,10 @@ function clearActiveKeys(share = true): void {
   decryptedMessageOutput.textContent = "Nothing decrypted yet";
   for (const card of cards) card.keyInput.value = "";
   clearSecretInputs();
-  document.querySelectorAll<HTMLDetailsElement>("details").forEach((details) => { details.open = false; });
+  // What is written in the message tools was cleared above, so whoever works there can carry on after unlocking.
+  document.querySelectorAll<HTMLDetailsElement>("details").forEach((details) => {
+    if (details !== messageTools) details.open = false;
+  });
   renderTrust();
   renderControls();
 }
@@ -961,6 +1100,14 @@ function renderControls(): void {
   vaultStatus.dataset.mode = view.mode;
   vaultActionButton.textContent = view.primaryLabel;
   vaultActionButton.disabled = isBusy || (view.needsPassphrase && !storageReady);
+  vaultActionButton.classList.toggle("secondary-button", !view.needsPassphrase);
+  identitySection.dataset.mode = view.mode;
+  dataNotice.hidden = setupNotes.hidden = view.mode !== "setup";
+  // Nothing to show there until there is an identity, unless contacts are saved or cannot be read.
+  contactsSection.hidden = messageTools.hidden = storageReady && view.mode === "setup" && contactController.isEmpty;
+  addContactButton.disabled = isBusy;
+  guideCopyKeyButton.disabled = isBusy || !session.identity;
+  renderGuide();
   identityFieldsGroup.hidden = !view.needsIdentityDetails;
   identityNameInput.disabled = isBusy || !view.needsIdentityDetails || !storageReady;
   identityEmailInput.disabled = identityNameInput.disabled;
@@ -998,7 +1145,7 @@ function renderControls(): void {
   }
   encryptButton.disabled = isBusy || !session.canEncrypt;
   decryptButton.disabled = isBusy || !session.canDecrypt || !encryptedPackageInput.value.trim();
-  tamperCiphertextButton.disabled = isBusy || !encryptedPackageInput.value.trim();
+  copyPackageButton.disabled = isBusy || !encryptedPackageInput.value.trim();
   for (const card of cards) {
     const trust = card.slot === "recipient" ? session.recipientTrust : session.senderTrust;
     card.copyButton.disabled = isBusy || !card.keyInput.value.trim();
@@ -1013,6 +1160,31 @@ function renderControls(): void {
   encryptedPackageInput.disabled = isBusy;
   app?.setAttribute("aria-busy", String(isBusy));
   contactController.setBusy(isBusy);
+}
+
+function renderGuide(): void {
+  const { fingerprint } = (savedVault ?? {}) as Partial<IdentityVault>;
+  const { done, next } = getGuideProgress({
+    hasIdentity: savedVault !== undefined,
+    hasBackup: guideMemory.isBackedUp(fingerprint),
+    ...contactController.counts
+  });
+  // A temporary identity is for trying things out, so it is not walked through the setup.
+  const offered = storageReady && session.source !== "ephemeral";
+  setupGuide.hidden = !offered || guideMemory.hidden;
+  showGuideButton.hidden = !offered || !guideMemory.hidden;
+  getElement("guide-heading").textContent = next ? "Get started" : "Setup complete";
+  getElement("guide-steps").hidden = next === undefined;
+  getElement("guide-finished").hidden = next !== undefined;
+  for (const step of ["identity", "backup", "contact", "verify"] as const) {
+    const item = getElement<HTMLLIElement>(`guide-${step}`);
+    item.dataset.state = done.has(step) ? "done" : step === next ? "next" : "later";
+    if (step === next) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+    item.querySelector(".guide-state")!.textContent = done.has(step) ? " (done)" : "";
+    const actions = item.querySelector<HTMLElement>(".guide-actions");
+    if (actions) actions.hidden = step !== next;
+  }
 }
 
 function renderTrust(): void {
@@ -1035,7 +1207,7 @@ async function runOperation(message: string, action: () => Promise<void>): Promi
   try {
     await action();
   } catch (error) {
-    setStatus(formatError(error));
+    setStatus(formatError(error), true);
   } finally {
     clearSecretInputs();
     isBusy = false;
@@ -1083,8 +1255,9 @@ async function copyText(value: string, success: string): Promise<void> {
   }
 }
 
-function setStatus(message: string): void {
+function setStatus(message: string, failed = false): void {
   operationStatus.textContent = message;
+  operationStatus.dataset.mode = failed ? "error" : "";
 }
 
 function formatError(error: unknown): string {

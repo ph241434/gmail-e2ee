@@ -70,6 +70,11 @@ async function keyManagerPage(context: BrowserContext, extensionId: string): Pro
   return fresh;
 }
 
+/** Shows the part of the key manager for writing and reading without Gmail. It stays open across a lock. */
+export async function openMessageTools(manager: Page): Promise<void> {
+  await manager.locator("#message-tools").evaluate((details: HTMLDetailsElement) => { details.open = true; });
+}
+
 /** Opens the key manager and creates a saved identity, leaving it unlocked. */
 export async function createIdentity(
   context: BrowserContext,
@@ -83,6 +88,7 @@ export async function createIdentity(
   await page.locator("#vault-passphrase").fill(PASSPHRASE);
   await page.locator("#vault-action").click();
   await expect(page.locator("#vault-status")).toHaveText("Vault unlocked");
+  await openMessageTools(page);
   return page;
 }
 

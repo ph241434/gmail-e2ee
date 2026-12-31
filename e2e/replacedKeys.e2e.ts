@@ -82,7 +82,6 @@ test("the key manager refuses it too, also when the replaced key is loaded as an
   };
   const [output, status] = [manager.locator("#decrypted-message"), manager.locator("#operation-status")];
 
-  await manager.locator("#package-details > summary").click();
   await manager.locator("#sender-contact").selectOption({ index: 1 });
   await expect(manager.locator("#sender-trust-status")).toHaveText("Verified contact");
   await decrypt(seen);

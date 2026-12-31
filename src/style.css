@@ -46,13 +46,13 @@ textarea { display: block; min-height: 156px; resize: vertical; }
 input[type="password"] { min-height: 42px; padding: 8px 12px; }
 input[type="text"], input[type="email"], select { min-height: 40px; padding: 7px 10px; font-size: 0.84rem; }
 output { display: block; min-height: 156px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.app-shell { width: min(1040px, calc(100% - 40px)); margin: 0 auto; padding: 26px 0 40px; }
+.app-shell, .app-header-content { width: min(1040px, calc(100% - 40px)); margin: 0 auto; }
+.app-shell { padding: 20px 0 48px; }
 .masthead { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .status-badge { flex: none; border: 1px solid #d2d9df; border-radius: 6px; padding: 4px 10px; color: #52606a; background: #eef1f4; font-size: 0.8rem; font-weight: 650; }
 .status-badge[data-mode="unlocked"] { color: #19583e; background: #e6f7ee; border-color: #a6cdb7; }
 .status-badge[data-mode="temporary"] { color: #744e17; background: #fff7dd; border-color: #d8c38f; }
 .operation-status { min-height: 24px; margin: 12px 0 0; color: #52606a; font-size: 0.88rem; overflow-wrap: anywhere; }
-.key-vault-section { padding: 16px 0; border-bottom: 1px solid #dce3ea; }
 .vault-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
 .passphrase-field { flex: 1 1 240px; max-width: 420px; min-width: 0; }
 .field-problem { margin: 6px 0 0; color: #903a20; font-size: 0.82rem; font-weight: 600; line-height: 1.4; }
@@ -68,8 +68,7 @@ details[open] > summary { margin-bottom: 10px; }
 #change-passphrase-form > * { margin-bottom: 0; }
 .advanced-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .advanced-options .vault-controls { margin-top: 14px; }
-.public-key-section { padding: 20px 0; border-bottom: 1px solid #dce3ea; }
-.public-key-grid, .workspace-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+.workspace-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
 .key-card { min-width: 0; border: 1px solid #dce3ea; border-radius: 8px; padding: 14px; background: #fff; }
 .key-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; min-height: 44px; margin-bottom: 10px; }
 .trust-status { flex: none; color: #8a421f; font-size: 0.76rem; font-weight: 650; }
@@ -81,7 +80,6 @@ label.trust-checkbox { display: flex; align-items: start; gap: 9px; margin: 6px 
 .key-details { margin-top: 10px; border-top: 1px solid #e7ecf0; }
 .key-name { color: #232a30; font-size: 0.95rem; font-weight: 650; overflow-wrap: anywhere; }
 .contact-picker { margin-bottom: 12px; }
-.contact-picker label { font-size: 0.76rem; color: #52606a; font-weight: 500; }
 .contact-picker select { max-width: 100%; }
 .key-warning { margin-top: 8px; color: #903a20; font-size: 0.8rem; font-weight: 600; }
 .contact-form { display: grid; gap: 10px; margin-top: 18px; padding-top: 14px; border-top: 1px solid #e7ecf0; }
@@ -92,16 +90,12 @@ label.trust-checkbox { display: flex; align-items: start; gap: 9px; margin: 6px 
 .public-key-input { min-height: 190px; }
 .button-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
 .button-row button { flex: 1 1 150px; }
-.message-section { padding-top: 20px; }
 .message-column { min-width: 0; }
 .message-column > button { min-width: 112px; margin-top: 10px; }
-.package-details { margin-top: 18px; padding-top: 8px; border-top: 1px solid #dce3ea; }
+.package-details { margin: 22px 0; }
+.package-details .form-note { margin-top: 8px; overflow-wrap: anywhere; }
 .package-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .package-heading label { margin: 0; }
-.field-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 16px 0 0; font-size: 0.8rem; }
-.field-list div { min-width: 0; border-top: 1px solid #e0e6ec; padding-top: 8px; }
-.field-list dt { font-weight: 650; overflow-wrap: anywhere; }
-.field-list dd { margin: 2px 0 0; color: #52606a; }
 dialog { width: min(440px, calc(100% - 32px)); border: 1px solid #cbd5df; border-radius: 8px; padding: 24px; color: #232a30; background: #fff; }
 dialog::backdrop { background: rgb(24 32 38 / 0.4); }
 dialog p { color: #52606a; font-size: 0.9rem; overflow-wrap: anywhere; white-space: pre-line; }
@@ -122,15 +116,6 @@ dialog p { color: #52606a; font-size: 0.9rem; overflow-wrap: anywhere; white-spa
   #change-passphrase-form .form-note { grid-column: 1 / -1; }
 }
 @media (min-width: 641px) and (max-width: 799px) { #change-passphrase { justify-self: start; } }
-@media (max-width: 640px) {
-  .app-shell { width: calc(100% - 28px); padding-top: 20px; }
-  .masthead { align-items: start; flex-wrap: wrap; gap: 10px; }
-  .public-key-grid, .workspace-grid, .field-list { grid-template-columns: 1fr; }
-  .key-heading { flex-wrap: wrap; gap: 4px 12px; }
-  .key-heading h3 { flex: 1 1 160px; }
-  .vault-controls > button { flex: 1 1 100%; }
-  .passphrase-field { flex-basis: 100%; max-width: none; }
-}
 .identity-summary { margin-top: 14px; }
 .identity-summary .fingerprint-value { min-height: 0; margin-top: 4px; }
 .identity-summary .button-row button { flex: 0 1 220px; }
@@ -142,3 +127,97 @@ dialog p { color: #52606a; font-size: 0.9rem; overflow-wrap: anywhere; white-spa
 .import-key-form .public-key-input { min-height: 110px; }
 .import-key-form .vault-controls { margin-top: 10px; }
 input[type="file"] { max-width: 100%; font-size: 0.84rem; }
+
+/* The key manager page. The popup and the Gmail panels share the basic controls above. */
+html:has(.app-header) { scroll-padding-top: 116px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Stays in view, because it reports the result of what is done further down the page. */
+.app-header { position: sticky; top: 0; z-index: 1; border-bottom: 1px solid #dce3ea; background: #fff; }
+.app-header-content { padding: 12px 0 10px; }
+.app-header h1 { display: flex; align-items: center; gap: 10px; font-size: 1.3rem; }
+.app-header svg { flex: none; color: #176b87; }
+.app-header .operation-status { margin-top: 6px; }
+.operation-status[data-mode="error"] { color: #903a20; font-weight: 600; }
+.masthead-actions { display: flex; align-items: center; gap: 14px; }
+button.link-button { min-height: 32px; padding: 4px 2px; color: #176b87; background: none; font-size: 0.84rem; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+button.link-button:hover:not(:disabled) { color: #11566d; background: none; }
+.panel { margin-bottom: 18px; border: 1px solid #dce3ea; border-radius: 12px; padding: 20px 22px; background: #fff; }
+.panel-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin-bottom: 14px; }
+.panel-heading h2 { margin: 0; }
+.app-shell input:not([type="checkbox"]), .app-shell select { min-height: 42px; }
+.app-shell input[type="file"] { padding: 8px 0; }
+.app-shell h2 { font-size: 1.15rem; }
+
+.guide-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.guide-step { counter-increment: step; border-top: 3px solid #dce3ea; padding-top: 12px; }
+.guide-step h3 { display: flex; align-items: center; gap: 9px; }
+.guide-step h3 .visually-hidden { display: block; }
+.guide-step h3::before { content: counter(step); display: grid; flex: none; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #52606a; background: #e8edf2; font-size: 0.78rem; }
+.guide-step p { margin-top: 7px; color: #52606a; font-size: 0.84rem; }
+.guide-step[data-state="next"] { border-color: #176b87; }
+.guide-step[data-state="next"] h3::before { color: #fff; background: #176b87; }
+.guide-step[data-state="done"] { border-color: #6fae8d; }
+.guide-step[data-state="done"] h3::before { content: "\2713"; color: #fff; background: #2f7a57; }
+.guide-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.guide-actions button { min-height: 36px; padding: 6px 12px; font-size: 0.86rem; }
+.guide-finished { border-radius: 8px; padding: 11px 14px; color: #19583e; background: #e6f7ee; font-size: 0.9rem; }
+
+.data-notice { display: grid; gap: 6px; margin-bottom: 18px; border-radius: 8px; padding: 12px 14px; color: #3a4955; background: #eef5f8; font-size: 0.86rem; }
+.setup-notes { display: grid; gap: 4px; margin-top: 12px; }
+.setup-notes .link-button { min-height: 0; padding: 0; font-size: inherit; }
+/* Unlocked, the form holds only the Lock button, which then sits beside the identity. */
+.key-vault-section[data-mode="unlocked"], .key-vault-section[data-mode="temporary"] { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; }
+.key-vault-section[data-mode] > * { grid-column: 1 / -1; }
+.key-vault-section[data-mode="unlocked"] > .identity-summary, .key-vault-section[data-mode="temporary"] > .identity-summary { grid-column: 1; grid-row: 2; margin-top: 0; }
+.key-vault-section[data-mode="unlocked"] > #vault-form, .key-vault-section[data-mode="temporary"] > #vault-form { grid-column: 2; grid-row: 2; align-self: start; }
+.app-shell .identity-summary .key-name { font-size: 1.05rem; }
+.fingerprint-label { display: block; margin-top: 8px; color: #52606a; font-size: 0.8rem; }
+.app-shell .fingerprint-value { min-height: 0; margin-top: 4px; border-radius: 6px; padding: 9px 12px; color: #232a30; background: #f3f6f8; font-size: 0.86rem; }
+
+.key-vault-section > .advanced-options { margin-top: 14px; border-top: 1px solid #e7ecf0; padding-top: 6px; }
+.key-vault-section > .advanced-options + .advanced-options { margin-top: 6px; }
+.option { padding: 16px 0; }
+.option + .option { border-top: 1px solid #e7ecf0; }
+.option > .form-note { margin-top: 3px; }
+.option > button { margin-top: 12px; }
+.option > form { margin-top: 12px; }
+/* An option without its form or button is not available now. */
+.option:has(> form[hidden], > button[hidden]) { display: none; }
+
+.contacts-layout { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); gap: 20px; align-items: start; }
+.contact-list { display: grid; gap: 6px; max-height: 480px; margin: 0; padding: 3px; overflow-y: auto; list-style: none; }
+.contact-list button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; width: 100%; border: 1px solid transparent; color: #232a30; background: #f3f6f8; text-align: left; }
+.contact-list button:hover:not(:disabled) { background: #e8edf2; }
+.contact-list button[aria-pressed="true"] { border-color: #176b87; background: #eef5f8; }
+.contact-list button:focus-visible { outline-offset: 0; }
+.contact-list bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contact-list .contact-email { grid-row: 2; grid-column: 1 / -1; font-size: 0.8rem; }
+.contact-state { align-self: center; color: #8a421f; font-size: 0.76rem; font-weight: 650; }
+.is-verified > .contact-state { color: #19583e; }
+#contact-list-empty { margin-top: 10px; padding: 0 3px; }
+#contact-notices > * { margin: 0 0 14px; }
+.key-card > .key-warning { margin: 0 0 10px; }
+/* Until a key is loaded there is nothing to compare or to trust. */
+.key-card.is-empty > :is(.fingerprint-label, .fingerprint-value, .trust-checkbox), .key-card.is-empty .trust-status { display: none; }
+.compare-guide { margin-bottom: 12px; border-radius: 8px; padding: 12px 14px; color: #4f3a12; background: #fff7dd; font-size: 0.84rem; }
+.compare-guide h4 { margin: 0; font-size: 0.88rem; }
+.compare-guide ol { display: grid; gap: 5px; margin: 7px 0 0; padding-left: 19px; }
+.key-card > .trust-checkbox { margin-top: 12px; font-size: 0.85rem; }
+
+.message-tools > summary { min-height: 0; padding: 0; color: #232a30; font-size: 1rem; font-weight: 650; }
+.message-tools[open] > summary { margin-bottom: 6px; }
+.message-tools > h3 { margin: 20px 0 10px; }
+.message-tools .package-heading h3 label { margin: 0; font-size: inherit; }
+.message-tools #sender-key-email { overflow-wrap: anywhere; }
+@media (max-width: 860px) { .guide-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .guide-steps { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .app-shell, .app-header-content { width: calc(100% - 28px); }
+  .panel { padding: 16px; }
+  .masthead { align-items: start; flex-wrap: wrap; gap: 10px; }
+  .workspace-grid, .contacts-layout { grid-template-columns: 1fr; }
+  .key-heading { flex-wrap: wrap; gap: 4px 12px; }
+  .key-heading h3 { flex: 1 1 160px; }
+  .vault-controls > button { flex: 1 1 100%; }
+  .passphrase-field { flex-basis: 100%; max-width: none; }
+}
