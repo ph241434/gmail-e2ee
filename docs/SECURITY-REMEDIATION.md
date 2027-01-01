@@ -171,7 +171,7 @@ Added on 24 December 2026 at the project owner's request, after an account was l
 
 Backups made earlier keep the passphrase they were made with, and restoring one brings that passphrase back. An old copy of the vault still opens with the old passphrase, so if someone may have both, the key should be rotated as well. On the plain web page, which shares nothing between tabs, only the tab that made the change locks. Another tab that is already unlocked stays so until it is locked or closed, but it cannot overwrite the new vault.
 
-A forgotten passphrase still cannot be recovered. Whether to offer an optional way to recover is undecided, and nothing for it is built.
+When this was added, a forgotten passphrase could not be recovered. An optional [recovery code](../README.md#recovery-code) was added later. It has not been independently reviewed.
 
 **The tests.** 21 unit tests are in `tests/changePassphrase.test.ts`. Of 10 browser tests, 4 are in `e2e/changePassphrase.e2e.ts` and 6 in `e2e/races.e2e.ts`. 24 parts of the feature were taken out one at a time, and 23 times a test failed. The other one is the first of two lock checks; the second, at the moment of saving, still stopped the change. The plain web page was tried once by script, also with two tabs.
 

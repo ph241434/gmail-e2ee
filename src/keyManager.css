@@ -1,0 +1,112 @@
+/* The key manager page: one narrow column that shows one thing at a time. The controls it
+   shares with the popup and the Gmail panels are in style.css. */
+html:has(.app-header), .app-header { background: #fff; }
+body:has(> #app) { color: #1b1f23; }
+.app-header, .app-shell { width: min(520px, calc(100% - 40px)); margin: 0 auto; }
+/* Stays in view, because it reports the result of what is done further down the page. */
+.app-header { position: sticky; top: 0; z-index: 1; padding: 28px 0 8px; background: #fff; }
+html:has(.app-header) { scroll-padding-top: 110px; }
+.app-header strong { font-size: 0.9rem; font-weight: 600; }
+.masthead-actions { display: flex; align-items: center; gap: 14px; color: #5b656d; font-size: 0.88rem; }
+.app-header .operation-status { margin: 8px 0 0; }
+.operation-status[data-mode="error"] { color: #903a20; }
+.app-shell { padding: 20px 0 72px; }
+.app-shell section > .back { margin: 0 0 14px; }
+
+.app-shell h1 { margin-bottom: 6px; font-size: 1.65rem; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.app-shell h1:focus { outline: none; }
+.app-shell h2 { margin: 44px 0 10px; color: #5b656d; font-size: 0.9rem; font-weight: 500; }
+.app-shell .lead, .app-shell .identity-user { color: #5b656d; font-size: 1rem; overflow-wrap: anywhere; }
+.app-shell .form-note { font-size: 0.88rem; }
+.app-shell label { margin: 22px 0 4px; color: #5b656d; font-size: 0.88rem; font-weight: 500; }
+
+.app-shell input:not([type="checkbox"], [type="file"]), .app-shell select { min-height: 42px; border: 0; border-bottom: 1px solid #87919a; border-radius: 0; padding: 7px 0; color: #1b1f23; background: none; font-size: 1rem; }
+.app-shell :is(input:not([type="checkbox"], [type="file"]), select):focus-visible { border-bottom-color: #176b87; outline: none; box-shadow: 0 1px 0 #176b87; }
+.app-shell input[aria-invalid="true"] { border-bottom-color: #903a20; }
+.app-shell input[type="file"] { padding: 6px 0; }
+.app-shell textarea, .app-shell output { min-height: 120px; }
+.app-shell .public-key-input, #encrypted-package { font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.78rem; line-height: 1.5; }
+
+.app-shell button { border-radius: 8px; font-weight: 500; }
+button.link-button, .app-shell button.link-button, .own-fingerprint > summary, .key-details > summary, .contact-history > summary, #recover-options > summary { width: auto; min-height: 32px; border-radius: 4px; padding: 4px 0; color: #46515a; background: none; font-size: 0.88rem; font-weight: 400; text-decoration: underline; text-decoration-color: #aeb5bb; text-underline-offset: 4px; }
+button.link-button:hover:not(:disabled), .app-shell button.link-button:hover:not(:disabled) { color: #176b87; background: none; text-decoration-color: currentColor; }
+.app-shell .button-row { align-items: center; gap: 10px 22px; margin-top: 22px; }
+.app-shell .button-row button { flex: none; }
+.app-shell form button:not(.link-button) { margin-top: 20px; }
+.app-shell .button-row button:not(.link-button) { margin-top: 0; }
+
+#passphrase-hint { margin-top: 8px; }
+.app-shell .data-notice { margin-top: 44px; }
+.vault-controls > .passphrase-field, #identity-fields { flex: 1 1 100%; max-width: none; }
+.app-shell .vault-controls { gap: 0; }
+#recover-options { margin-top: 20px; }
+.own-fingerprint[open], .own-fingerprint[open] .fingerprint-value { flex-basis: 100%; }
+.app-shell details > summary { list-style: none; }
+.app-shell details > summary::-webkit-details-marker { display: none; }
+.app-shell .fingerprint-value { min-height: 0; max-width: 15em; margin: 14px 0; color: #1b1f23; font-size: 1.25rem; line-height: 1.8; }
+.setup-next { margin-top: 24px; color: #5b656d; font-size: 0.9rem; }
+.setup-next .link-button { min-height: 0; padding: 0; color: #1b1f23; font-size: inherit; }
+
+.section-heading { display: flex; align-items: baseline; justify-content: space-between; }
+.rows { margin: 0; border-bottom: 1px solid #e3e7ea; padding: 0; list-style: none; }
+.rows:not(:has(> *)) { border: 0; }
+.rows > * { border-top: 1px solid #e3e7ea; }
+.contact-list button, .app-shell .setting > summary { display: flex; align-items: center; justify-content: space-between; gap: 2px 16px; width: 100%; max-width: none; min-height: 54px; margin: 0; border-radius: 0; padding: 10px 0; color: #1b1f23; background: none; font-size: 1rem; font-weight: 400; text-align: left; cursor: pointer; }
+.contact-list button:hover:not(:disabled), .app-shell .setting > summary:hover { color: #176b87; background: none; }
+/* A list that is busy for a moment should not flicker. */
+.contact-list button:disabled { opacity: 1; }
+.contact-list bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contact-list .contact-email { flex: 1; font-size: 0.88rem; }
+.contact-list .contact-name { font-weight: 400; }
+.contact-list .row-state { flex: none; }
+.row-state { color: #8a421f; font-size: 0.88rem; }
+.is-verified > .row-state { color: #19583e; }
+#recovery-status { color: #5b656d; }
+#contact-notices > * { margin-bottom: 14px; }
+.page-links { display: flex; gap: 24px; margin-top: 44px; }
+
+/* A setting without its form or button is not available now, nor is a group of only those. */
+.setting:has(> [hidden]), .setting:not(:has(> form, > section, > button)) { display: none; }
+.setting[open] { padding-bottom: 26px; }
+.app-shell .setting[open] > summary { margin-bottom: 0; }
+.setting > button { margin-top: 18px; }
+.setting.danger > summary { color: #7a271a; }
+.setting label:first-child { margin-top: 10px; }
+.vault-controls > .form-note { margin-top: 14px; }
+#recovery-code { min-height: 0; margin-top: 14px; border: 0; padding: 0; font-family: "Cascadia Mono", Consolas, monospace; font-size: 1.15rem; line-height: 1.8; letter-spacing: 0.04em; }
+.app-shell input.recovery-code-input { font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.9rem; text-transform: uppercase; }
+#recovery-form button { margin-right: 8px; }
+
+.key-owner { color: #5b656d; overflow-wrap: anywhere; }
+#recipient-key-name { display: none; }
+.trust-status { margin-left: 8px; color: #8a421f; font-size: 0.88rem; }
+.trust-status.is-verified { color: #19583e; }
+.key-warning { margin-top: 14px; color: #903a20; font-size: 0.9rem; }
+.key-trust { margin-top: 14px; }
+#recipient-compare { font-size: 1rem; }
+.app-shell label.trust-checkbox { display: flex; align-items: start; gap: 12px; margin: 18px 0 0; color: #1b1f23; font-size: 0.95rem; font-weight: 400; cursor: pointer; }
+.trust-checkbox input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: #176b87; }
+.trust-checkbox:has(input:disabled) { cursor: not-allowed; opacity: 0.6; }
+.key-details { margin-top: 30px; }
+.contact-form .button-row { margin-top: 24px; }
+.contact-history { margin-top: 18px; }
+.contact-history p { margin-bottom: 10px; color: #5b656d; font-size: 0.8rem; overflow-wrap: anywhere; }
+/* While a contact is being added, its key and name come first, and there is nothing to open or close. */
+.key-card { display: flex; flex-direction: column; }
+.key-card[data-state="empty"] .key-trust, .key-card[data-state="empty"] .key-owner, #contact-view .key-card[data-state="unsaved"] .key-owner { display: none; }
+#contact-view .key-card:not([data-state="saved"]) .key-details { order: -1; margin-top: 0; }
+#contact-view .key-card:not([data-state="saved"]) :is(.key-details > summary, .contact-history) { display: none; }
+#contact-view .key-card[data-state="unsaved"] .key-trust { margin-top: 44px; border-top: 1px solid #e3e7ea; padding-top: 20px; }
+#contact-view .key-card[data-state="unsaved"] #recipient-compare { font-size: 0.88rem; }
+#contact-view .key-card[data-state="unsaved"] .fingerprint-value { font-size: 1rem; }
+
+.app-shell .tools-step { margin-top: 48px; }
+#sender-contact-picker.tools-step > label { margin-top: 0; }
+#message-target:not(:empty) { margin-top: 8px; color: #8a421f; }
+#tools-view .package-note { margin-top: 10px; overflow-wrap: anywhere; }
+#tools-view .key-card { margin-top: 12px; }
+#tools-view .fingerprint-value { font-size: 0.95rem; }
+#tools-view .key-details { margin-top: 12px; }
+/* The list above already names the signer. */
+#tools-view .key-owner > :not(.trust-status) { display: none; }
+#tools-view .trust-status { margin-left: 0; }

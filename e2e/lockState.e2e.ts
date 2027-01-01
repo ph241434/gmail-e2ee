@@ -16,7 +16,8 @@ test("the key manager opens on install and creates an identity", async ({ contex
   // Installing the extension opens the key manager by itself.
   await expect.poll(() => context.pages().some((page) => page.url().endsWith("/options.html"))).toBe(true);
   const page = await createIdentity(context, extensionId, "Pavel Test", "pavel@example.test");
-  await expect(page.locator("#identity-user-id")).toHaveText("Pavel Test <pavel@example.test>");
+  await expect(page.locator("#home-heading")).toHaveText("Pavel Test");
+  await expect(page.locator("#identity-user-id")).toHaveText("pavel@example.test");
 });
 
 test("the popup and key manager lock and unlock together", async ({ context, extensionId, background }) => {

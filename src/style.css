@@ -46,62 +46,21 @@ textarea { display: block; min-height: 156px; resize: vertical; }
 input[type="password"] { min-height: 42px; padding: 8px 12px; }
 input[type="text"], input[type="email"], select { min-height: 40px; padding: 7px 10px; font-size: 0.84rem; }
 output { display: block; min-height: 156px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.app-shell { width: min(1040px, calc(100% - 40px)); margin: 0 auto; padding: 26px 0 40px; }
 .masthead { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .status-badge { flex: none; border: 1px solid #d2d9df; border-radius: 6px; padding: 4px 10px; color: #52606a; background: #eef1f4; font-size: 0.8rem; font-weight: 650; }
 .status-badge[data-mode="unlocked"] { color: #19583e; background: #e6f7ee; border-color: #a6cdb7; }
 .status-badge[data-mode="temporary"] { color: #744e17; background: #fff7dd; border-color: #d8c38f; }
 .operation-status { min-height: 24px; margin: 12px 0 0; color: #52606a; font-size: 0.88rem; overflow-wrap: anywhere; }
-.key-vault-section { padding: 16px 0; border-bottom: 1px solid #dce3ea; }
-.vault-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
 .passphrase-field { flex: 1 1 240px; max-width: 420px; min-width: 0; }
 .field-problem { margin: 6px 0 0; color: #903a20; font-size: 0.82rem; font-weight: 600; line-height: 1.4; }
-/* Keeps the fields and the button beside it level while the message is shown. */
-.vault-controls:has(> * > .field-problem) > :not(:has(> .field-problem)) { margin-bottom: calc(6px + 0.82rem * 1.4); }
 input[aria-invalid="true"] { border-color: #903a20; }
 details > summary { width: fit-content; max-width: 100%; min-height: 36px; padding: 7px 0; color: #46545f; font-size: 0.84rem; font-weight: 600; cursor: pointer; }
 details[open] > summary { margin-bottom: 10px; }
-.advanced-options { margin-top: 10px; }
 .form-note { margin: 0; color: #52606a; font-size: 0.82rem; line-height: 1.5; }
-/* Lined up along the top, so that a message of any length moves no field. */
-#change-passphrase-form { display: grid; align-items: start; }
-#change-passphrase-form > * { margin-bottom: 0; }
-.advanced-actions { display: flex; flex-wrap: wrap; gap: 10px; }
-.advanced-options .vault-controls { margin-top: 14px; }
-.public-key-section { padding: 20px 0; border-bottom: 1px solid #dce3ea; }
-.public-key-grid, .workspace-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
-.key-card { min-width: 0; border: 1px solid #dce3ea; border-radius: 8px; padding: 14px; background: #fff; }
-.key-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; min-height: 44px; margin-bottom: 10px; }
-.trust-status { flex: none; color: #8a421f; font-size: 0.76rem; font-weight: 650; }
-.trust-status.is-verified { color: #19583e; }
 .fingerprint-value { display: block; min-height: 54px; color: #3a4955; font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.74rem; line-height: 1.6; overflow-wrap: anywhere; }
-label.trust-checkbox { display: flex; align-items: start; gap: 9px; margin: 6px 0 0; color: #52606a; font-size: 0.79rem; font-weight: 500; cursor: pointer; }
-.trust-checkbox input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: #176b87; }
-.trust-checkbox:has(input:disabled) { cursor: not-allowed; opacity: 0.6; }
-.key-details { margin-top: 10px; border-top: 1px solid #e7ecf0; }
 .key-name { color: #232a30; font-size: 0.95rem; font-weight: 650; overflow-wrap: anywhere; }
-.contact-picker { margin-bottom: 12px; }
-.contact-picker label { font-size: 0.76rem; color: #52606a; font-weight: 500; }
-.contact-picker select { max-width: 100%; }
-.key-warning { margin-top: 8px; color: #903a20; font-size: 0.8rem; font-weight: 600; }
-.contact-form { display: grid; gap: 10px; margin-top: 18px; padding-top: 14px; border-top: 1px solid #e7ecf0; }
-.contact-form .button-row { margin-top: 0; }
-.contact-history { margin-top: 12px; }
-.contact-history p { margin-bottom: 10px; color: #52606a; font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.73rem; overflow-wrap: anywhere; }
-.public-key-input, #encrypted-package { font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.76rem; line-height: 1.5; }
-.public-key-input { min-height: 190px; }
 .button-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
 .button-row button { flex: 1 1 150px; }
-.message-section { padding-top: 20px; }
-.message-column { min-width: 0; }
-.message-column > button { min-width: 112px; margin-top: 10px; }
-.package-details { margin-top: 18px; padding-top: 8px; border-top: 1px solid #dce3ea; }
-.package-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.package-heading label { margin: 0; }
-.field-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 16px 0 0; font-size: 0.8rem; }
-.field-list div { min-width: 0; border-top: 1px solid #e0e6ec; padding-top: 8px; }
-.field-list dt { font-weight: 650; overflow-wrap: anywhere; }
-.field-list dd { margin: 2px 0 0; color: #52606a; }
 dialog { width: min(440px, calc(100% - 32px)); border: 1px solid #cbd5df; border-radius: 8px; padding: 24px; color: #232a30; background: #fff; }
 dialog::backdrop { background: rgb(24 32 38 / 0.4); }
 dialog p { color: #52606a; font-size: 0.9rem; overflow-wrap: anywhere; white-space: pre-line; }
@@ -114,31 +73,9 @@ dialog p { color: #52606a; font-size: 0.9rem; overflow-wrap: anywhere; white-spa
 .contact-name { font-weight: 600; }
 .contact-email { color: #52606a; }
 .confirmation-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; margin-top: 24px; }
-@media (min-width: 800px) {
-  #change-passphrase-form { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
-  #change-passphrase-form .passphrase-field { max-width: none; }
-  /* Past the labels, level with the fields. */
-  #change-passphrase { margin-top: calc(0.88rem * 1.5 + 7px); }
-  #change-passphrase-form .form-note { grid-column: 1 / -1; }
-}
-@media (min-width: 641px) and (max-width: 799px) { #change-passphrase { justify-self: start; } }
-@media (max-width: 640px) {
-  .app-shell { width: calc(100% - 28px); padding-top: 20px; }
-  .masthead { align-items: start; flex-wrap: wrap; gap: 10px; }
-  .public-key-grid, .workspace-grid, .field-list { grid-template-columns: 1fr; }
-  .key-heading { flex-wrap: wrap; gap: 4px 12px; }
-  .key-heading h3 { flex: 1 1 160px; }
-  .vault-controls > button { flex: 1 1 100%; }
-  .passphrase-field { flex-basis: 100%; max-width: none; }
-}
 .identity-summary { margin-top: 14px; }
 .identity-summary .fingerprint-value { min-height: 0; margin-top: 4px; }
 .identity-summary .button-row button { flex: 0 1 220px; }
-#identity-fields { flex: 2 1 420px; }
-#identity-fields[hidden] { display: none; }
-.spaced-label { margin-top: 12px; }
-#extra-recipients { width: 100%; }
-.import-key-form { margin-top: 14px; }
-.import-key-form .public-key-input { min-height: 110px; }
-.import-key-form .vault-controls { margin-top: 10px; }
 input[type="file"] { max-width: 100%; font-size: 0.84rem; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (max-width: 640px) { .masthead { align-items: start; flex-wrap: wrap; gap: 10px; } }

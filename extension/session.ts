@@ -2,7 +2,7 @@ import * as openpgp from "openpgp";
 import { base64ToArrayBuffer, bytesToBase64 } from "../src/crypto/encoding";
 import { getDecryptionKeys, releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
 import { inspectPublicKey, OPENPGP_CONFIG } from "../src/pgp/keys";
-import { LockedMeanwhileError, type SessionBridge, type SessionChange, type UnlockAttempt } from "../src/ui/sessionBridge";
+import { LockedMeanwhileError, UnlockedMeanwhileError, type SessionBridge, type SessionChange, type UnlockAttempt } from "../src/ui/sessionBridge";
 import { AUTO_LOCK_MINUTES, CONTACTS_CHANGED_KEY, LOCK_MARK_KEY, SESSION_KEY } from "./constants";
 
 /** The part of chrome.storage.session this module uses, so tests can substitute it. */
@@ -150,6 +150,18 @@ export function commitAndLock(
   });
 }
 
+/**
+ * Saves a change that was made while locked, and refuses unlocks that began before it. Nothing
+ * is saved if a page has unlocked the identity since: its owner knows the passphrase after all.
+ */
+export function commitWhileLocked(commit: () => Promise<void>, area: SessionArea = sessionArea()): Promise<void> {
+  return oneAtATime(async () => {
+    if ((await readStored(area)).usable) throw new UnlockedMeanwhileError();
+    await commit();
+    await clearUnlockedIdentity(area);
+  });
+}
+
 /** Removes an outdated, expired or unreadable identity, but never one that has replaced it meanwhile. */
 function removeUnusable(unusable: unknown, area: SessionArea): Promise<void> {
   return oneAtATime(async () => {
@@ -249,6 +261,7 @@ export const chromeSessionBridge: SessionBridge = {
   beginUnlock: () => beginUnlock(),
   save: (identity, attempt, assertCurrent) => publishUnlockedIdentity(identity, attempt, assertCurrent),
   commitAndLock: (attempt, commit) => commitAndLock(attempt, commit),
+  commitWhileLocked: (commit) => commitWhileLocked(commit),
   clear: () => clearUnlockedIdentity(),
   subscribe: onUnlockedIdentityChanged,
   announceContactsChanged: () => announceContactsChanged(),

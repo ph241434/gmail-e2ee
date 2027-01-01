@@ -1,5 +1,7 @@
 // Browser regressions from the December 2026 security review.
-import { composeEncrypted, composeFrame, createIdentity, everythingThePageSaw, expect, openMail, PASSPHRASE, test, writeMessage } from "./fixtures";
+import {
+  composeEncrypted, composeFrame, createIdentity, everythingThePageSaw, expect, openMail, openSetting, PASSPHRASE, test, writeMessage
+} from "./fixtures";
 
 const ME = "pavel@example.test";
 
@@ -11,13 +13,13 @@ test("a key manager tab left open cannot overwrite an identity saved in another 
   await expect(stale.locator("#vault-status")).toHaveText("Vault unlocked");
 
   // Rotate in the first tab while the second has already asked for confirmation.
-  await stale.locator("#advanced-key-options > summary").click();
+  await openSetting(stale, "replace-name");
   await stale.locator("#replace-name").fill("Second");
   await stale.locator("#replace-email").fill(ME);
   await stale.locator("#new-vault-passphrase").fill(PASSPHRASE);
   await stale.locator("#replace-vault").click();
   await expect(stale.locator("#vault-confirmation")).toBeVisible();
-  await first.locator("#advanced-key-options > summary").click();
+  await openSetting(first, "rotate-passphrase");
   await first.locator("#rotate-passphrase").fill(PASSPHRASE);
   await first.locator("#rotate-key").click();
   await first.locator("#confirm-vault-action").click();
@@ -40,7 +42,7 @@ test("a draft is kept across a lock and a rotation, and cleared for a different 
   const frame = composeFrame(mail);
   await writeMessage(frame, "written by First");
 
-  await manager.locator("#advanced-key-options > summary").click();
+  await openSetting(manager, "rotate-passphrase");
   await manager.locator("#rotate-passphrase").fill(PASSPHRASE);
   await manager.locator("#rotate-key").click();
   await manager.locator("#confirm-vault-action").click();
@@ -55,7 +57,7 @@ test("a draft is kept across a lock and a rotation, and cleared for a different 
   await expect(frame.locator("#compose-text")).toHaveValue("written by First");
   await expect(frame.locator("#compose-recipients")).toHaveValue(ME);
 
-  if (!await manager.locator("#replace-name").isVisible()) await manager.locator("#advanced-key-options > summary").click();
+  await openSetting(manager, "replace-name");
   await manager.locator("#replace-name").fill("Second");
   await manager.locator("#replace-email").fill("second@example.test");
   await manager.locator("#new-vault-passphrase").fill(PASSPHRASE);

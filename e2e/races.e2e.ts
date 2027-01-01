@@ -3,7 +3,7 @@
 // so none of them depends on how fast the computer is.
 import type { FrameLocator, Page } from "@playwright/test";
 import {
-  composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, PASSPHRASE, test, viewerFrame
+  composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, openMessageTools, openSetting, PASSPHRASE, test, viewerFrame
 } from "./fixtures";
 
 const ME = "pavel@example.test";
@@ -71,13 +71,13 @@ async function openPopup(manager: Page, extensionId: string): Promise<Page> {
 /** Replaces the saved identity with a new one called Second. */
 async function replaceIdentity(manager: Page): Promise<string> {
   const before = await manager.locator("#identity-fingerprint").textContent();
-  await manager.locator("#advanced-key-options > summary").click();
+  await openSetting(manager, "replace-name");
   await manager.locator("#replace-name").fill("Second");
   await manager.locator("#replace-email").fill("second@example.test");
   await manager.locator("#new-vault-passphrase").fill(PASSPHRASE);
   await manager.locator("#replace-vault").click();
   await manager.locator("#confirm-vault-action").click();
-  await expect(manager.locator("#identity-user-id")).toContainText("Second");
+  await expect(manager.locator("#home-heading")).toHaveText("Second");
   const after = await manager.locator("#identity-fingerprint").textContent();
   expect(after).not.toBe(before);
   return after!;
@@ -157,12 +157,13 @@ for (const place of ["popup", "key manager"] as const) {
     if (place === "popup") await expect(other.locator(status)).toContainText("changed in another window");
     await expect(other.locator("#identity-fingerprint")).toHaveText(second);
     await expect(manager.locator("#identity-fingerprint")).toHaveText(second);
-    await expect(manager.locator("#identity-user-id")).toContainText("Second");
+    await expect(manager.locator("#home-heading")).toHaveText("Second");
   });
 }
 
 test("locking from another window discards what the key manager was encrypting or decrypting", async ({ context, extensionId }) => {
   const manager = await createIdentity(context, extensionId, "First", ME);
+  await openMessageTools(manager);
   await manager.locator("#plaintext").fill("discard me");
   await manager.locator("#encrypt").click();
   await expect(manager.locator("#encrypted-package")).toHaveValue(/BEGIN PGP MESSAGE/);
@@ -172,9 +173,9 @@ test("locking from another window discards what the key manager was encrypting o
   for (const action of ["encrypt", "decrypt"] as const) {
     await manager.reload();
     await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");
+    await openMessageTools(manager);
     await manager.locator("#plaintext").fill("discard me");
     if (action === "decrypt") {
-      await manager.locator("details:has(#encrypted-package) > summary").click();
       await manager.locator("#encrypted-package").fill(armored);
     }
     await manager.evaluate(() => {
@@ -219,7 +220,7 @@ const NEW_PASSPHRASE = "a completely different one";
 /** Starts a passphrase change, and stops it once the new vault is sealed but not yet saved. */
 async function startPassphraseChange(manager: Page, next = NEW_PASSPHRASE): Promise<void> {
   await holdNextCrypto(manager, ["encrypt"]);
-  await manager.locator("#advanced-key-options > summary").click();
+  await openSetting(manager, "current-passphrase");
   await manager.locator("#current-passphrase").fill(PASSPHRASE);
   await manager.locator("#changed-passphrase").fill(next);
   await manager.locator("#confirm-passphrase").fill(next);
@@ -301,7 +302,7 @@ test("a key rotated in another window during the change is kept", async ({ conte
   await other.goto(manager.url());
   await expect(other.locator("#vault-status")).toHaveText("Vault unlocked");
   await startPassphraseChange(manager);
-  await other.locator("#advanced-key-options > summary").click();
+  await openSetting(other, "rotate-passphrase");
   await other.locator("#rotate-passphrase").fill(PASSPHRASE);
   await other.locator("#rotate-key").click();
   await other.locator("#confirm-vault-action").click();

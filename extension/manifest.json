@@ -3,6 +3,12 @@
   "name": "Gmail E2EE (OpenPGP prototype)",
   "version": "0.1.0",
   "description": "Educational prototype: OpenPGP encryption with verified contacts for the Gmail website.",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
   "minimum_chrome_version": "120",
   "permissions": ["storage", "alarms"],
   "background": {

@@ -98,7 +98,7 @@ The trial should answer three questions: does Web Crypto work in Tauri's page on
 | A tampered download or update | Loaded by hand | New: signed releases and published checksums are needed |
 | Malware on the computer | Not protected | Not protected |
 
-**Not protected in either case:** who talks to whom and when, message size, email subjects, and forgotten passphrases.
+**Not protected in either case:** who talks to whom and when, message size, email subjects, and passphrases forgotten without a recovery code.
 
 ## Decisions needed
 
