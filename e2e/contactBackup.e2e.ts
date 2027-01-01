@@ -9,7 +9,7 @@ import { createIdentityBackup } from "../src/pgp/identityBackup";
 import { createIdentityVault } from "../src/pgp/identityVault";
 import { generateIdentityKey } from "../src/pgp/keys";
 import { ContactStore } from "../src/storage/contactStorage";
-import { addContact, createIdentity, expect, importContactKey, openContact, openMessageTools, openSetting, PASSPHRASE, test } from "./fixtures";
+import { addContact, createIdentity, expect, importContactKey, openContact, openMessageTools, openSetting, PASSPHRASE, startContact, test } from "./fixtures";
 
 const PAVEL = "pavel@example.test";
 const ALICE = { name: "Alice", email: "alice@example.test" };
@@ -166,10 +166,12 @@ test("an older copy of a key is used without a subkey its owner has cancelled, a
   const changed = await key.addSubkey({ type: "ecc", curve: "curve25519Legacy" } as never);
   changed.subkeys[0] = await changed.subkeys[0].revoke(changed.keyPacket as never);
   await addContact(manager, changed.toPublic().armor(), { verify: false });
+  await manager.locator("#recipient-key-details > summary").click();
   await manager.locator("#recipient-delete-contact").click();
   await manager.locator("#confirm-vault-action").click();
   await expect(status(manager)).toContainText("Contact deleted");
 
+  await startContact(manager);
   await importContactKey(manager, old);
   await expect(status(manager)).toContainText("imported");
   await manager.locator("#verify-recipient-key").click();
@@ -205,7 +207,7 @@ test("a wrong passphrase, a changed file or a cancelled restore changes nothing"
   const other = await createIdentity(otherUser.context, otherUser.extensionId, "Someone else", "else@example.test");
   const unchanged = async () => {
     await expect(other.locator("#identity-user-id")).toContainText("else@example.test");
-    await expect(contactList(other)).toHaveText(["Unsaved key"]);
+    await expect(contactList(other)).toHaveText(["Unsaved key", "Yourself"]);
   };
   await startRestore(other, { text: backup }, "not the right passphrase");
   await expect(status(other)).toContainText("Unable to unlock");
