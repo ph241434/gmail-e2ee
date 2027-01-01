@@ -3,7 +3,7 @@
 import type { Page } from "@playwright/test";
 import { generateIdentityKey } from "../src/pgp/keys";
 import {
-  addContact, composeEncrypted, createIdentity, everythingThePageSaw, expect, openMail, PASSPHRASE, test, viewerFrame
+  addContact, composeEncrypted, createIdentity, everythingThePageSaw, expect, openContact, openMail, openSetting, PASSPHRASE, test, viewerFrame
 } from "./fixtures";
 
 const ME = "pavel@example.test";
@@ -11,7 +11,7 @@ const NEW = "a completely different one";
 const NOT_CHANGED = "This window did not change your passphrase.";
 
 async function submitChange(manager: Page, current: string, next: string, again = next): Promise<void> {
-  await manager.locator("#advanced-key-options").evaluate((details: HTMLDetailsElement) => { details.open = true; });
+  await openSetting(manager, "current-passphrase");
   await manager.locator("#current-passphrase").fill(current);
   await manager.locator("#changed-passphrase").fill(next);
   await manager.locator("#confirm-passphrase").fill(again);
@@ -59,7 +59,7 @@ test("the new passphrase opens the same identity, contacts and mail, and every w
   await expect(reader.locator("#viewer-text")).toHaveText("written to the first key");
 
   // With a retired key in the vault, so that both have to survive.
-  await manager.locator("#advanced-key-options > summary").click();
+  await openSetting(manager, "rotate-passphrase");
   await manager.locator("#rotate-passphrase").fill(PASSPHRASE);
   await manager.locator("#rotate-key").click();
   await manager.locator("#confirm-vault-action").click();
@@ -90,7 +90,7 @@ test("the new passphrase opens the same identity, contacts and mail, and every w
   await expect(popup.locator("#lock-status")).toHaveText("Unlocked");
   for (const page of [manager, other]) await expect(page.locator("#identity-fingerprint")).toHaveText(fingerprint);
   await expect(reader.locator("#viewer-text")).toHaveText("written to the first key");
-  await manager.locator("#recipient-contact").selectOption({ index: 1 });
+  await openContact(manager, "Alice");
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified contact");
   await composeEncrypted(mail, "written afterwards");
   await mail.locator("#send").click();
@@ -109,18 +109,18 @@ test("nothing changes unless the current passphrase is right and the new one is 
     { typed: [PASSPHRASE, NEW, `${NEW}!`], field: "confirm-passphrase", says: "The two new passphrases are not the same." },
     { typed: [PASSPHRASE, PASSPHRASE, PASSPHRASE], field: "changed-passphrase", says: "Choose a passphrase that is different from the current one." }
   ];
-  // How far down the form each field and the button are, and how tall.
+  // Where each field starts, and how wide it is.
   const layout = () => manager.locator("#change-passphrase-form").evaluate((form) =>
-    [...form.querySelectorAll("input, button")].map((control) => {
-      const { top, height } = control.getBoundingClientRect();
-      return [top - form.getBoundingClientRect().top, height].map(Math.round).join("+");
+    [...form.querySelectorAll("input")].map((control) => {
+      const { left, width } = control.getBoundingClientRect();
+      return [left - form.getBoundingClientRect().left, width].map(Math.round).join("+");
     }));
-  await manager.locator("#advanced-key-options > summary").click();
+  await openSetting(manager, "current-passphrase");
   const [level] = await layout();
   for (const { typed, field, says } of refusals) {
     await submitChange(manager, ...typed);
-    // A message of any length moves nothing out of line.
-    expect(await layout()).toEqual([level, level, level, level]);
+    // A message of any length leaves the fields in one column.
+    expect(await layout()).toEqual([level, level, level]);
     await expect(manager.locator(`#${field}`)).toHaveAccessibleDescription(says);
     await expect(manager.locator(`#${field}`)).toBeFocused();
     await expect(manager.locator(`#${field}`)).toHaveAttribute("aria-invalid", "true");
@@ -143,7 +143,7 @@ test("nothing changes unless the current passphrase is right and the new one is 
   await expect(manager.locator("#operation-status")).toHaveText(`The current passphrase was not right. ${NOT_CHANGED}`);
   await expect(manager.locator("#current-passphrase")).toHaveAttribute("aria-invalid", "true");
   await expect(manager.locator(".field-problem")).toHaveCount(1);
-  expect(await layout()).toEqual([level, level, level, level]);
+  expect(await layout()).toEqual([level, level, level]);
   await expect(manager.locator("#current-passphrase")).toBeFocused();
   expect(await typedSecrets(manager)).toBe("");
   await expect(manager.locator("#vault-status")).toHaveText("Vault unlocked");

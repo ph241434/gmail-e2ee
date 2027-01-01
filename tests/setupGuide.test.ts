@@ -1,25 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { getGuideProgress, type GuideState } from "../src/ui/setupGuide";
+import { expect, test } from "vitest";
+import { getNextStep } from "../src/ui/setupGuide";
 
-const progress = (state: Partial<GuideState>) => {
-  const { done, next } = getGuideProgress({ hasIdentity: false, hasBackup: false, contacts: 0, verifiedContacts: 0, ...state });
-  return { done: [...done], next };
-};
+const start = { recoveryOutdated: false, hasBackup: false, contacts: 0, verifiedContacts: 0 };
 
-describe("setup guide", () => {
-  it("walks from the identity to the first verified contact", () => {
-    expect(progress({})).toEqual({ done: [], next: "identity" });
-    expect(progress({ hasIdentity: true })).toEqual({ done: ["identity"], next: "backup" });
-    expect(progress({ hasIdentity: true, hasBackup: true })).toEqual({ done: ["identity", "backup"], next: "contact" });
-    expect(progress({ hasIdentity: true, hasBackup: true, contacts: 1 })).toEqual({ done: ["identity", "backup", "contact"], next: "verify" });
-    expect(progress({ hasIdentity: true, hasBackup: true, contacts: 1, verifiedContacts: 1 }).next).toBeUndefined();
-  });
+test("the next step goes from a backup to the first verified contact", () => {
+  expect(getNextStep(start)).toBe("backup");
+  expect(getNextStep({ ...start, hasBackup: true })).toBe("contact");
+  expect(getNextStep({ ...start, hasBackup: true, contacts: 2 })).toBe("verify");
+  expect(getNextStep({ ...start, hasBackup: true, contacts: 2, verifiedContacts: 1 })).toBeUndefined();
+});
 
-  it("asks for the backup even when contacts were added first", () => {
-    expect(progress({ hasIdentity: true, contacts: 2, verifiedContacts: 1 })).toEqual({ done: ["identity", "contact", "verify"], next: "backup" });
-  });
+test("a missing backup is asked for even when contacts were added first", () => {
+  expect(getNextStep({ ...start, contacts: 1, verifiedContacts: 1 })).toBe("backup");
+});
 
-  it("does not count a backup once its identity is gone", () => {
-    expect(progress({ hasBackup: true, contacts: 1 })).toEqual({ done: ["contact"], next: "identity" });
-  });
+test("a recovery code that would bring back old keys comes before everything else", () => {
+  expect(getNextStep({ ...start, recoveryOutdated: true })).toBe("recovery");
 });

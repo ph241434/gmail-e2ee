@@ -1,10 +1,11 @@
-// The "Get started" steps at the top of the key manager. They only describe what is already
-// saved: nothing here decides what may be encrypted, trusted or unlocked.
+// The line on the key manager's first view that says what to do next. It only describes what is
+// already saved: nothing here decides what may be encrypted, trusted or unlocked.
 
-export type GuideStep = "identity" | "backup" | "contact" | "verify";
+export type GuideStep = "recovery" | "backup" | "contact" | "verify";
 
 export interface GuideState {
-  hasIdentity: boolean;
+  /** A recovery code was set up, but would bring back other keys than the present ones. */
+  recoveryOutdated: boolean;
   hasBackup: boolean;
   contacts: number;
   verifiedContacts: number;
@@ -12,22 +13,18 @@ export interface GuideState {
 
 const STORAGE_KEY = "gmail-e2ee-guide";
 
-/** What the guide remembers in this browser: whether it was hidden, and which identity was backed up. */
+/** What the guide remembers in this browser: whether its last hint was hidden, and which identity was backed up. */
 interface GuideMemory {
   hidden?: boolean;
   backedUp?: string;
 }
 
-/** The finished steps, and the first unfinished one, which is what the user should do next. */
-export function getGuideProgress(state: GuideState): { done: Set<GuideStep>; next: GuideStep | undefined } {
-  const finished: Record<GuideStep, boolean> = {
-    identity: state.hasIdentity,
-    backup: state.hasIdentity && state.hasBackup,
-    contact: state.contacts > 0,
-    verify: state.verifiedContacts > 0
-  };
-  const steps = Object.keys(finished) as GuideStep[];
-  return { done: new Set(steps.filter((step) => finished[step])), next: steps.find((step) => !finished[step]) };
+/** What someone with an identity should do next, or undefined once everything is set up. */
+export function getNextStep(state: GuideState): GuideStep | undefined {
+  if (state.recoveryOutdated) return "recovery";
+  if (!state.hasBackup) return "backup";
+  if (!state.contacts) return "contact";
+  return state.verifiedContacts ? undefined : "verify";
 }
 
 function read(): GuideMemory {

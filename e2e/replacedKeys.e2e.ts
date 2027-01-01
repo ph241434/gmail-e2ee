@@ -3,7 +3,7 @@
 import type { Page } from "@playwright/test";
 import * as openpgp from "openpgp";
 import {
-  addContact, composeEncrypted, createIdentity, everythingThePageSaw, expect, openMail, ownPublicKey, PASSPHRASE, test, viewerFrame
+  addContact, composeEncrypted, createIdentity, everythingThePageSaw, expect, importContactKey, openContact, openMail, openMessageTools, openSetting, ownPublicKey, PASSPHRASE, test, viewerFrame
 } from "./fixtures";
 
 const ME = "pavel@example.test";
@@ -23,8 +23,7 @@ async function writeAs(key: openpgp.PrivateKey, reader: string, text: string): P
 
 /** Loads a new key for the contact on the "Encrypt to" card and verifies it. */
 async function replaceContactKey(manager: Page, key: openpgp.PrivateKey): Promise<void> {
-  await manager.locator("#recipient-public-key").fill(armorOf(key));
-  await manager.locator("#import-recipient-key").click();
+  await importContactKey(manager, armorOf(key));
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Key changed");
   await manager.locator("#verify-recipient-key").click();
   await expect(manager.locator("#operation-status")).toHaveText("Contact fingerprint verified and saved.");
@@ -82,11 +81,14 @@ test("the key manager refuses it too, also when the replaced key is loaded as an
   };
   const [output, status] = [manager.locator("#decrypted-message"), manager.locator("#operation-status")];
 
+  await openMessageTools(manager);
   await manager.locator("#sender-contact").selectOption({ index: 1 });
   await expect(manager.locator("#sender-trust-status")).toHaveText("Verified contact");
   await decrypt(seen);
   await expect(output).toHaveText("read in time");
+  await openContact(manager, "Alice");
   await replaceContactKey(manager, currentKey);
+  await openMessageTools(manager);
   await expect(manager.locator("#sender-trust-status")).toHaveText("Verified contact");
 
   await decrypt(forged);
@@ -113,7 +115,7 @@ test("the key manager refuses it too, also when the replaced key is loaded as an
 test("mail the user sent stays readable after they replace their key, even if never opened before", async ({ context, extensionId }) => {
   const manager = await createIdentity(context, extensionId, "Pavel", ME);
   const sent = await composeEncrypted(await openMail(context, ME, [ME]), "my own words");
-  await manager.locator("#advanced-key-options > summary").click();
+  await openSetting(manager, "rotate-passphrase");
   await manager.locator("#rotate-passphrase").fill(PASSPHRASE);
   await manager.locator("#rotate-key").click();
   await manager.locator("#confirm-vault-action").click();

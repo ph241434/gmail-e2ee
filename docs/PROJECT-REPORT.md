@@ -185,7 +185,7 @@ Only private-key export to that GnuPG build is affected. Messages, public keys, 
 - Gmail's writing assistant can rewrite inserted ciphertext if the user accepts its suggestion, which ruins the message.
 - OpenPGP.js does not record who a signed message was meant for, so a recipient can re-encrypt a signed message to someone else with the signature intact.
 - Fingerprint verification is only as good as the channel used to compare fingerprints.
-- A forgotten vault passphrase cannot be recovered.
+- A forgotten vault passphrase can be replaced only with a recovery code set up in advance.
 - The OpenPGP.js dependency must be kept patched.
 
 ## Branches and Merge Order

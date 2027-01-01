@@ -70,9 +70,49 @@ async function keyManagerPage(context: BrowserContext, extensionId: string): Pro
   return fresh;
 }
 
-/** Shows the part of the key manager for writing and reading without Gmail. It stays open across a lock. */
+/** Returns to the key manager's first view, if another one is shown. */
+export async function goHome(manager: Page): Promise<void> {
+  if (!await manager.locator("#home-view").isVisible()) await manager.locator(".back:visible").click();
+}
+
+/** Shows the part of the key manager for writing and reading without Gmail. */
 export async function openMessageTools(manager: Page): Promise<void> {
-  await manager.locator("#message-tools").evaluate((details: HTMLDetailsElement) => { details.open = true; });
+  if (await manager.locator("#tools-view").isVisible()) return;
+  await goHome(manager);
+  await manager.locator("#go-to-tools").click();
+}
+
+/** Opens the setting that holds a field or button, unless it is open already. */
+export async function openSetting(manager: Page, id: string): Promise<void> {
+  const target = manager.locator(`#${id}`);
+  if (await target.isVisible()) return;
+  if (!await manager.locator("#settings-view").isVisible()) {
+    await goHome(manager);
+    await manager.locator("#go-to-settings").click();
+  }
+  await manager.locator(`.setting:has(#${id}) > summary`).click();
+  await expect(target).toBeVisible();
+}
+
+/** Opens a saved contact from the list, by name or address. */
+export async function openContact(manager: Page, who: string): Promise<void> {
+  await goHome(manager);
+  await manager.locator("#contact-list button", { hasText: who }).click();
+  await expect(manager.locator("#contact-view")).toBeVisible();
+}
+
+/** Opens an empty contact, ready for a public key. */
+export async function startContact(manager: Page): Promise<void> {
+  await goHome(manager);
+  await manager.locator("#add-contact").click();
+  await expect(manager.locator("#recipient-public-key")).toBeFocused();
+}
+
+/** Loads another public key for the contact that is shown. */
+export async function importContactKey(manager: Page, armoredKey: string): Promise<void> {
+  if (!await manager.locator("#recipient-public-key").isVisible()) await manager.locator("#recipient-key-details > summary").click();
+  await manager.locator("#recipient-public-key").fill(armoredKey);
+  await manager.locator("#import-recipient-key").click();
 }
 
 /** Opens the key manager and creates a saved identity, leaving it unlocked. */
@@ -88,7 +128,6 @@ export async function createIdentity(
   await page.locator("#vault-passphrase").fill(PASSPHRASE);
   await page.locator("#vault-action").click();
   await expect(page.locator("#vault-status")).toHaveText("Vault unlocked");
-  await openMessageTools(page);
   return page;
 }
 
@@ -101,9 +140,8 @@ export async function ownPublicKey(manager: Page): Promise<string> {
 
 /** Imports someone's public key in the key manager and saves them as a contact. */
 export async function addContact(manager: Page, armoredKey: string, options: { verify: boolean }): Promise<void> {
-  await manager.locator("#recipient-key-details > summary").click();
-  await manager.locator("#recipient-public-key").fill(armoredKey);
-  await manager.locator("#import-recipient-key").click();
+  await startContact(manager);
+  await importContactKey(manager, armoredKey);
   await expect(manager.locator("#operation-status")).toContainText("imported");
   await manager.locator("#recipient-save-contact").click();
   await expect(manager.locator("#operation-status")).toContainText("Contact saved");

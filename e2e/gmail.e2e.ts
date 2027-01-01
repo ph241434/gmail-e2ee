@@ -1,17 +1,6 @@
 import type { Page } from "@playwright/test";
 import {
-  addContact,
-  composeEncrypted,
-  composeFrame,
-  createIdentity,
-  everythingThePageSaw,
-  expect,
-  openMail,
-  ownPublicKey,
-  PASSPHRASE,
-  test,
-  viewerFrame,
-  type User, writeMessage
+  addContact, composeEncrypted, composeFrame, createIdentity, everythingThePageSaw, expect, openMail, ownPublicKey, PASSPHRASE, test, type User, viewerFrame, writeMessage
 } from "./fixtures";
 
 const PAVEL = "pavel@example.test";
