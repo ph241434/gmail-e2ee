@@ -16,6 +16,13 @@ export class LockedMeanwhileError extends Error {
   }
 }
 
+export class UnlockedMeanwhileError extends Error {
+  constructor() {
+    super("Gmail E2EE was unlocked in another window meanwhile.");
+    this.name = "UnlockedMeanwhileError";
+  }
+}
+
 /**
  * Shares the unlocked identity with other pages of the same app. The web demo keeps it
  * in this page's memory only; the browser extension stores it in memory-only session
@@ -43,6 +50,11 @@ export interface SessionBridge {
    * this cannot be shared afterwards.
    */
   commitAndLock(attempt: UnlockAttempt, commit: () => Promise<void>): Promise<void>;
+  /**
+   * The same for a change that starts from a locked vault, as recovery does. Refuses with
+   * UnlockedMeanwhileError, without running `commit`, if any page has unlocked the identity.
+   */
+  commitWhileLocked(commit: () => Promise<void>): Promise<void>;
   clear(): Promise<void>;
   /** Calls `listener` when any page unlocks, locks or switches the identity. */
   subscribe(listener: (change: SessionChange) => void): void;
@@ -58,6 +70,7 @@ const memoryOnly: SessionBridge = {
   beginUnlock: async () => undefined,
   save: async (_identity, _attempt, assertCurrent) => assertCurrent(),
   commitAndLock: async (_attempt, commit) => commit(),
+  commitWhileLocked: async (commit) => commit(),
   clear: async () => undefined,
   subscribe: () => undefined,
   announceContactsChanged: async () => undefined,

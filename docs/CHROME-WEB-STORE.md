@@ -58,7 +58,7 @@ Public, [unlisted or private](https://developer.chrome.com/docs/webstore/cws-das
 > • This is an educational project and has not been independently audited. Do not rely on it where a failure could put someone at risk.
 > • Attachments and subject lines are NOT encrypted. Google can also see who writes to whom, and when.
 > • The people you write to need an OpenPGP key too.
-> • Keep your passphrase and a backup. The developer cannot recover them.
+> • Keep your passphrase and a backup. The developer cannot recover them. An optional recovery code on paper lets you set a new passphrase yourself.
 >
 > The source code is public: https://github.com/ph241434/gmail-e2ee
 >
@@ -73,7 +73,7 @@ Public, [unlisted or private](https://developer.chrome.com/docs/webstore/cws-das
 - **`alarms`:** Locks the user's key 60 minutes after it was unlocked.
 - **Access to `https://mail.google.com`:** Adds the Encrypt button to compose windows, reads the To and CC addresses to choose keys, and replaces encrypted messages with a panel that shows the decrypted text.
 - **Remote code:** No. All code is in the package.
-- **Data types:** The dashboard's list decides the exact wording. What applies is personally identifiable information (names and email addresses), personal communications (message text) and authentication information (the passphrase, in memory only). All of it stays on the device.
+- **Data types:** The dashboard's list decides the exact wording. What applies is personally identifiable information (names and email addresses), personal communications (message text) and authentication information (the passphrase and the optional recovery code, in memory only). All of it stays on the device.
 - **Certifications:** Data is not sold, not used for anything unrelated to the single purpose, and not used for credit decisions. All three are true.
 - **Privacy policy:** https://github.com/ph241434/gmail-e2ee/blob/main/docs/PRIVACY.md
 

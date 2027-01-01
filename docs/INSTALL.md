@@ -7,7 +7,7 @@ Gmail E2EE is a Chrome extension that encrypts the text of an email before Gmail
 - **No independent audit.** This is an educational project. Nobody independent has checked it for security flaws. Do not use it for messages that could put someone at risk.
 - **Only the message text is encrypted.** Attachments are **not** encrypted. Subject lines are **not** encrypted. Google can also see who writes to whom, and when.
 - **Both people need a key.** The other person needs this extension or another OpenPGP app, such as Thunderbird, Proton Mail or GnuPG.
-- **Keep your passphrase and a backup.** Nobody can look up or reset your passphrase, including the developer.
+- **Keep your passphrase and a backup.** Nobody can look up or reset your passphrase, including the developer. An optional recovery code, set up in advance, lets you choose a new one yourself.
 
 ## Install
 
@@ -26,9 +26,10 @@ To keep the extension's button in view, select the puzzle piece in Chrome's tool
 
 1. In the key manager, enter your name, the address of the Gmail account you send from, and a passphrase of at least 12 characters. Select **Create identity**.
 2. Open **Backup and import** and select **Download backup**. Keep the file somewhere other than this computer. It opens only with your passphrase.
-3. Select **Copy my public key** and send it to the person you want to write to. A public key is not secret.
-4. When you have their public key, paste it into the key manager, import it, and save it as a contact.
-5. **Compare fingerprints** with them in a call or in person, not by email. If every character matches, tick the box that marks the key as verified. This step is what stops someone from swapping in their own key.
+3. Optional, in case you forget your passphrase: open **Advanced key options**, enter your passphrase and select **Create recovery code**. Write the code on paper, then type it back to turn recovery on. It cannot be set up once you are locked out. Keep the paper away from this computer, because the code and this browser's data together open your messages.
+4. Select **Copy my public key** and send it to the person you want to write to. A public key is not secret.
+5. When you have their public key, paste it into the key manager, import it, and save it as a contact.
+6. **Compare fingerprints** with them in a call or in person, not by email. If every character matches, tick the box that marks the key as verified. This step is what stops someone from swapping in their own key.
 
 ## Write and read
 
@@ -57,7 +58,9 @@ Chrome gives each copy of an extension its own separate storage. A copy you buil
 4. Check that your name, your fingerprint and your contacts are there, and that Gmail opens an encrypted message you received earlier.
 5. Only then remove the old copy.
 
-One thing does not move: the record of which messages you have already read. It matters only for mail signed with a key that has since been replaced. The new copy refuses such messages, even if the old one still opened them.
+Your recovery code does not move either. If you use one, create a new code in the new copy.
+
+The last thing that stays behind is the record of which messages you have already read. It matters only for mail signed with a key that has since been replaced. The new copy refuses such messages, even if the old one still opened them.
 
 ## Uninstall
 
@@ -68,6 +71,7 @@ Download a backup first if you may ever want to read your encrypted mail again. 
 - **No Encrypt button in Gmail:** reload the Gmail tab.
 - **The panel is blank or closes:** an AI browser assistant may be controlling the tab. Use Gmail in a tab that no assistant controls.
 - **The key manager is empty after an update:** Chrome is probably running a different copy. Look for a second Gmail E2EE card on `chrome://extensions`, and do not remove either until you have found your identity.
-- **Anything else:** [open an issue](https://github.com/ph241434/gmail-e2ee/issues). Issues are public, so never include a passphrase, private key, backup file or private message.
+- **You forgot your passphrase:** if you set up a recovery code, open the key manager and choose **Forgot your passphrase? Use your recovery code**. Without a code, only the passphrase opens your identity.
+- **Anything else:** [open an issue](https://github.com/ph241434/gmail-e2ee/issues). Issues are public, so never include a passphrase, recovery code, private key, backup file or private message.
 
 See also the [privacy policy](PRIVACY.md).

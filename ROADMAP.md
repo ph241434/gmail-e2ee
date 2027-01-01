@@ -8,13 +8,14 @@ Gmail was this project's starting point. It becomes the first optional integrati
 
 **The app will not have** accounts, a hosted server, telemetry, its own cryptographic algorithms, or its own encryption format. It uses standard OpenPGP, so people can reply from GnuPG, Thunderbird or Proton Mail.
 
-**It does not try to** hide who is talking to whom, protect a computer that is already compromised, or recover a forgotten passphrase.
+**It does not try to** hide who is talking to whom, protect a computer that is already compromised, or recover a forgotten passphrase without a recovery code that its owner set up in advance.
 
 ## Where the project stands
 
 | Capability | State |
 | --- | --- |
 | Identity, encrypted vault, rotation, backup, key export and import | Implemented |
+| Optional recovery code for a forgotten passphrase | Implemented, not yet tried in real use |
 | Contacts, fingerprint verification, key-change detection, revocation | Implemented |
 | Encrypting, signing, decrypting and verifying text for several recipients | Implemented |
 | Copying and pasting encrypted text without Gmail | Implemented in the key manager page, with a demo-style interface |

@@ -26,7 +26,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 278 unit tests, plus 103 browser tests that load the built extension into Chromium
+- 298 unit tests, plus 108 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -95,7 +95,19 @@ Lock zeroes the private key's secret parameters through OpenPGP.js and drops eve
 - **Backups made earlier keep the passphrase they were made with.** Download a new backup afterwards. Restoring an earlier one brings its old passphrase back.
 - **It does not make an old copy safe.** Whoever has an earlier copy of the vault and its old passphrase can still open that copy. If that may have happened, rotate the key too.
 
-The passphrase policy requires 12 to 1,024 characters. A forgotten passphrase cannot be recovered.
+The passphrase policy requires 12 to 1,024 characters. A forgotten passphrase can be replaced only with a recovery code that was set up beforehand.
+
+### Recovery code
+
+Recovery is optional and off until you turn it on (`src/pgp/recovery.ts`). While the vault is unlocked, **Create recovery code** under Advanced key options asks for the vault passphrase and shows a random code of 32 letters and digits, once. Write it on paper and type it back. Only then is a **recovery copy** saved beside the vault: the same current and retired keys, sealed by the same routine with the code in place of the passphrase. The vault and backup formats do not change.
+
+- **The code** holds 150 random bits, without the letters I, L, O and U. Two of its characters catch typing mistakes. Capitals, spaces and dashes do not matter. The code itself is never saved, and neither is a hint or a fingerprint of it.
+- **If you forget the passphrase,** choose **Forgot your passphrase? Use your recovery code** on the locked key manager page. The code opens the copy, the page shows whose identity it is, and you set a new passphrase. Your keys, contacts and mail are as before. Nothing is saved if another window has unlocked or replaced the vault meanwhile. Create a new code afterwards, because the old one has been typed into a computer.
+- **For a lost computer or browser profile,** download the recovery file and keep it apart from the code. **Recover from file** under Backup and import opens it in another browser. It holds no contacts; a backup does.
+- **Changing the passphrase** does not affect the code. **Rotating the key** does, because the copy lacks the new key: enter the code while rotating to renew the copy, or replace the code later. Until then the page says that recovery is out of date. Recovering from such a copy would lose the newer key, so the page names it first and offers to download the locked vault, which can be restored if you remember its passphrase.
+- **Replacing or restoring** another identity, or deleting the vault, removes the recovery copy.
+
+It does not help a vault that was locked before a code was set up. Whoever has the code and this browser's data, or the code and the recovery file, can read everything. Replacing the code or turning recovery off does not stop an older recovery file from opening with the code it was made for; if both may have leaked, rotate the key too.
 
 ### Backup, restore, export and import
 
@@ -207,7 +219,7 @@ This does not hide sender and recipient addresses, timestamps, message size, rou
 - **Surreptitious forwarding:** OpenPGP.js 6.3.2 does not write the "intended recipient" signature data, so a recipient can decrypt your signed message and re-encrypt it, signature intact, to someone else. The signature proves you wrote it, not who you wrote it to.
 - Fingerprint verification depends on a separate trusted channel; importing a key proves nothing about who owns it.
 - Contacts, trust records, history and the list of verified messages are stored unencrypted and are not signed or tamper-proof against code running in this origin.
-- There is no passphrase recovery and no automatic sync between devices. A backup file or exported key must be moved by hand, and each is only as strong as its passphrase. Replacing or deleting the vault without a backup makes every message encrypted to it unreadable. Rotating the key does not.
+- Without a recovery code set up in advance, a forgotten passphrase cannot be recovered. There is no automatic sync between devices. A backup file or exported key must be moved by hand, and each is only as strong as its passphrase. Replacing or deleting the vault without a backup makes every message encrypted to it unreadable. Rotating the key does not.
 - A backup shows trust as it was when it was made. If you deleted a contact since, nothing here remembers why, so restoring can bring it back as verified. The page names such contacts before anything is saved. What the owner cancelled is remembered and still counts: the key, a subkey or an address.
 - Nothing can show that a backup file is the latest one. Someone who can swap your file for an older one of yours can hide later changes.
 - The record of messages verified before a key was replaced shows only that this browser saw them in time. If someone was already using a stolen key back then, their message is on record too. Import the owner's revocation to end that.
@@ -274,6 +286,7 @@ src/
   pgp/
     keys.ts                     pinned OpenPGP config, key generation, public-key parsing, fingerprints
     identityBackup.ts           backup, restore, private-key export and import
+    recovery.ts                 recovery code, and the copy of the keys it opens
     identityVault.ts            passphrase-sealed identity key, passphrase change, rotation, retired keys
     message.ts                  sign-then-encrypt and decrypt-and-verify
   storage/
@@ -283,6 +296,7 @@ src/
   ui/
     contactController.ts        contact pickers, editors and history
     keySession.ts               active identity and card bindings
+    recoveryPanel.ts            setting up, using and turning off the recovery code
     sessionBridge.ts            hook for sharing the unlocked identity between pages
   main.ts                       page layout and workflow
 tests/

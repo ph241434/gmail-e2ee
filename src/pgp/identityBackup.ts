@@ -21,7 +21,7 @@ import {
 import { describePublicKey, OPENPGP_CONFIG } from "./keys";
 
 export const IDENTITY_BACKUP_TYPE = "gmail-e2ee-identity-backup";
-/** Version 1 held the sealed vault alone, with no contacts. It can still be restored, but is no longer made. */
+/** Version 1 held the sealed vault alone, with no contacts. It is now made only from a locked vault. */
 export const IDENTITY_BACKUP_VERSION = 2;
 /** Checked when creating a backup too, so none is made that cannot be restored. */
 export const MAX_BACKUP_LENGTH = 50_000_000;
@@ -93,6 +93,15 @@ export async function createIdentityBackup(candidate: unknown, passphrase: strin
   if (text.length > MAX_BACKUP_LENGTH) throw tooLarge();
   await assertRestorable(text, passphrase, content);
   return text;
+}
+
+/**
+ * Keeps a vault whose passphrase is not known, for before recovery replaces it. Sealing it
+ * again would need that passphrase, so this is a version 1 backup: the vault as it is, whose
+ * public key can be read by anyone. It opens with the vault's own passphrase, if it turns up.
+ */
+export function createLockedVaultBackup(candidate: unknown): string {
+  return JSON.stringify({ type: IDENTITY_BACKUP_TYPE, version: 1, exportedAt: new Date().toISOString(), vault: validateVault(candidate) }, null, 2);
 }
 
 const tooLarge = () => new IdentityBackupError("Your identity and contacts are too large to back up.");
