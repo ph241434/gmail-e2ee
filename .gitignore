@@ -42,6 +42,7 @@ pnpm-debug.log*
 
 # Built Chrome extension
 dist-extension/
+dist-package/
 
 # Playwright output
 test-results/

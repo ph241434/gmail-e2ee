@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/ph241434/gmail-e2ee/actions/workflows/ci.yml/badge.svg)](https://github.com/ph241434/gmail-e2ee/actions/workflows/ci.yml)
 
+**Want to use it?** The [installation guide](docs/INSTALL.md) needs no programming tools. It also says what the extension does not protect. The [privacy policy](docs/PRIVACY.md) says what it stores.
+
 ## Direction
 
 This project is becoming a standalone, offline-capable encryption app for messages and files, with Gmail as an optional integration. That app does not exist yet: today this is a key manager page and a Gmail extension on a shared OpenPGP core. See the [roadmap](ROADMAP.md), the [security remediation report](docs/SECURITY-REMEDIATION.md), and the [proposal for the next phase](docs/PHASE-6-PROPOSAL.md).
@@ -24,7 +26,7 @@ Implemented:
 - tested round trips with a real GnuPG in both directions
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 272 unit tests, plus 100 browser tests that load the built extension into Chromium
+- 278 unit tests, plus 103 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -177,7 +179,9 @@ That check found three layout bugs, since fixed and covered by browser tests: th
 
 **Between two real Gmail accounts, reported December 23, 2026.** Two accounts in separate Chrome profiles swapped and verified keys and exchanged mail in both directions. Mail from a contact not yet verified was refused with no text shown, and appeared after the contact was verified and Gmail reloaded. (The reload is no longer needed: open messages now recheck the signer when a contact is verified, unverified or deleted. That change is covered by a browser test but has not been tried in real Gmail.) The same person controlled both accounts, so this was not a usability test.
 
-To try it:
+To use it without building anything, follow the [installation guide](docs/INSTALL.md). `npm run package:extension` makes the ZIP file it refers to, with a fixed extension ID, and the one for the [Chrome Web Store](docs/CHROME-WEB-STORE.md).
+
+To try it from the code:
 
 ```bash
 npm run build:extension
@@ -255,7 +259,9 @@ extension/
   compose.html, compose.ts      compose frame
   content/gmail.ts              content script for the Gmail page
   content/gmailDom.ts           everything that depends on Gmail's markup
+  public/icons/                 icons, drawn from icon.svg
 scripts/build-extension.mjs     builds dist-extension/ (and the browser-test variant)
+scripts/package-extension.mjs   makes the ZIP files for download and for the Chrome Web Store
 e2e/                            browser tests, and the stand-in Gmail page they use
 src/
   contacts/
@@ -301,4 +307,4 @@ The [roadmap](ROADMAP.md) sets the order. These smaller items are not scheduled 
 - PGP/MIME (RFC 3156) with protected headers, so subjects and attachments are covered.
 - Key discovery through WKD.
 - A usability test with a second person.
-- A toolbar icon, and attachments as separate encrypted files.
+- Attachments as separate encrypted files.

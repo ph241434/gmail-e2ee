@@ -2,6 +2,7 @@
 //
 //   node scripts/build-extension.mjs          -> dist-extension/      (the real extension)
 //   node scripts/build-extension.mjs --e2e    -> dist-extension-e2e/  (browser tests only)
+//   node scripts/build-extension.mjs --out x  -> x/                   (used by package-extension.mjs)
 //
 // The --e2e build also accepts a local page that stands in for Gmail, so tests can drive
 // the content script and frames without a Google account. That origin is never part of
@@ -16,7 +17,8 @@ export const E2E_PAGE_ORIGIN = "http://localhost:4173";
 const e2e = process.argv.includes("--e2e");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = resolve(root, "extension");
-const outDir = resolve(root, e2e ? "dist-extension-e2e" : "dist-extension");
+const out = process.argv.includes("--out") ? process.argv[process.argv.indexOf("--out") + 1] : undefined;
+const outDir = resolve(root, out ?? (e2e ? "dist-extension-e2e" : "dist-extension"));
 
 const shared = {
   configFile: false,
