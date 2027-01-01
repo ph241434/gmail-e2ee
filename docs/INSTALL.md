@@ -25,10 +25,10 @@ To keep the extension's button in view, select the puzzle piece in Chrome's tool
 ## Set up
 
 1. In the key manager, enter your name, the address of the Gmail account you send from, and a passphrase of at least 12 characters. Select **Create identity**.
-2. Open **Backup and import** and select **Download backup**. Keep the file somewhere other than this computer. It opens only with your passphrase.
-3. Optional, in case you forget your passphrase: open **Advanced key options**, enter your passphrase and select **Create recovery code**. Write the code on paper, then type it back to turn recovery on. It cannot be set up once you are locked out. Keep the paper away from this computer, because the code and this browser's data together open your messages.
+2. Open **Settings**, then **Download backup**, and enter your passphrase to download the file. Keep the file somewhere other than this computer. It opens only with your passphrase.
+3. Optional, in case you forget your passphrase: open **Settings**, then **Recovery code**, enter your passphrase and select **Create recovery code**. Write the code on paper, then type it back to turn recovery on. It cannot be set up once you are locked out. Keep the paper away from this computer, because the code and this browser's data together open your messages.
 4. Select **Copy my public key** and send it to the person you want to write to. A public key is not secret.
-5. When you have their public key, paste it into the key manager, import it, and save it as a contact.
+5. When you have their public key, select **Add a contact**, paste the key, select **Import public key**, then **Save as contact**.
 6. **Compare fingerprints** with them in a call or in person, not by email. If every character matches, tick the box that marks the key as verified. This step is what stops someone from swapping in their own key.
 
 ## Write and read
@@ -52,9 +52,9 @@ Your identity and contacts stay. **Do not select Remove**: that deletes them fro
 
 Chrome gives each copy of an extension its own separate storage. A copy you built from the code, the download on the Releases page and a possible Chrome Web Store version can each count as a different extension. A new copy then starts empty, and your identity and contacts have to be moved with a backup:
 
-1. In the **old** copy, open the key manager, then **Backup and import**, and select **Download backup**.
+1. In the **old** copy, open the key manager, then **Settings**, and use **Download backup**.
 2. On `chrome://extensions`, **turn the old copy off** with its switch. Do not remove it yet. Turned off, it keeps its data, and two active copies would both try to change the same Gmail page.
-3. Install the new copy. In its key manager, open **Backup and import**, choose the backup file, enter its passphrase and select **Restore backup**. You do not need to create an identity first.
+3. Install the new copy. In its key manager, select **Restore a backup**, choose the backup file, enter its passphrase and select **Restore backup**. You do not need to create an identity first.
 4. Check that your name, your fingerprint and your contacts are there, and that Gmail opens an encrypted message you received earlier.
 5. Only then remove the old copy.
 

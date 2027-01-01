@@ -3,15 +3,12 @@ import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { generateIdentityKey } from "../src/pgp/keys";
 import {
-  addContact, composeEncrypted, createIdentity, everythingThePageSaw, expect, openMail, PASSPHRASE, test, viewerFrame
+  addContact, composeEncrypted, createIdentity, everythingThePageSaw, expect, openContact, openMail, openSetting, PASSPHRASE, test, viewerFrame
 } from "./fixtures";
 
 const ME = "pavel@example.test";
 const NEW = "a completely different one";
 const SAVED = { name: "backup.json", mimeType: "application/json" };
-
-const open = (manager: Page, id: string) =>
-  manager.locator(`#${id}`).evaluate((details: HTMLDetailsElement) => { details.open = true; });
 
 const stored = (page: Page, key: string) => page.evaluate((name) => new Promise<string | undefined>((resolve, reject) => {
   const request = indexedDB.open("gmail-e2ee-openpgp");
@@ -23,7 +20,7 @@ const stored = (page: Page, key: string) => page.evaluate((name) => new Promise<
 }), key);
 
 async function showCode(manager: Page): Promise<string> {
-  await open(manager, "advanced-key-options");
+  await openSetting(manager, "recovery-passphrase");
   await manager.locator("#recovery-passphrase").fill(PASSPHRASE);
   await manager.locator("#create-recovery-code").click();
   await expect(manager.locator("#recovery-code")).toHaveText(/^([0-9A-Z]{4}-){7}[0-9A-Z]{4}$/);
@@ -49,7 +46,7 @@ async function unlock(manager: Page, passphrase: string): Promise<void> {
 }
 
 async function submitRecovery(manager: Page, code: string, passphrase = NEW, again = passphrase): Promise<void> {
-  await open(manager, "recover-options");
+  if (!await manager.locator("#recover-code").isVisible()) await manager.locator("#recover-options > summary").click();
   await manager.locator("#recover-code").fill(code);
   await manager.locator("#recover-passphrase").fill(passphrase);
   await manager.locator("#recover-passphrase-again").fill(again);
@@ -57,7 +54,7 @@ async function submitRecovery(manager: Page, code: string, passphrase = NEW, aga
 }
 
 async function rotate(manager: Page, code = ""): Promise<void> {
-  await open(manager, "advanced-key-options");
+  await openSetting(manager, "rotate-passphrase");
   await manager.locator("#rotate-passphrase").fill(PASSPHRASE);
   if (code) await manager.locator("#rotate-recovery-code").fill(code);
   await manager.locator("#rotate-key").click();
@@ -76,9 +73,9 @@ test("the code brings back the identity, contacts and mail under a new passphras
   const reader = viewerFrame(mail);
   await expect(reader.locator("#viewer-text")).toHaveText("written before it was forgotten");
 
-  await expect(manager.locator("#recovery-status")).toBeHidden();
+  await expect(manager.locator("#recovery-status")).toHaveText("Off");
   const code = await turnOn(manager);
-  await expect(manager.locator("#recovery-status")).toContainText("Recovery code: on since");
+  await expect(manager.locator("#recovery-status")).toContainText("On since");
   await expect(manager.locator("#recovery-code")).toBeEmpty();
   const fingerprint = (await manager.locator("#identity-fingerprint").textContent())!;
   await lock(manager);
@@ -100,9 +97,9 @@ test("the code brings back the identity, contacts and mail under a new passphras
   await expect(manager.locator("#operation-status")).toContainText("Unable to unlock");
   await unlock(manager, NEW);
   await expect(manager.locator("#identity-fingerprint")).toHaveText(fingerprint);
-  await expect(manager.locator("#recovery-status")).toContainText("on since");
+  await expect(manager.locator("#recovery-status")).toContainText("On since");
   await expect(reader.locator("#viewer-text")).toHaveText("written before it was forgotten");
-  await manager.locator("#recipient-contact").selectOption({ index: 1 });
+  await openContact(manager, "Alice");
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified contact");
 
   // The code was on the key manager page and on paper, and nowhere else.
@@ -113,7 +110,7 @@ test("the code brings back the identity, contacts and mail under a new passphras
 
 test("nothing is saved until the code has been typed back, and it can be turned off again", async ({ context, extensionId }) => {
   const manager = await createIdentity(context, extensionId, "Pavel", ME);
-  await open(manager, "advanced-key-options");
+  await openSetting(manager, "recovery-passphrase");
   await manager.locator("#recovery-passphrase").fill("not the right passphrase");
   await manager.locator("#create-recovery-code").click();
   await expect(manager.locator("#recovery-passphrase")).toHaveAccessibleDescription("This is not your vault passphrase. Nothing was changed.");
@@ -145,11 +142,11 @@ test("nothing is saved until the code has been typed back, and it can be turned 
   await manager.locator("#recovery-passphrase").fill("not the right passphrase");
   await manager.locator("#turn-off-recovery").click();
   await expect(manager.locator("#recovery-passphrase")).toHaveAccessibleDescription("This is not your vault passphrase. Nothing was changed.");
-  await expect(manager.locator("#recovery-status")).toBeVisible();
+  await expect(manager.locator("#recovery-status")).toContainText("On since");
   await manager.locator("#recovery-passphrase").fill(PASSPHRASE);
   await manager.locator("#turn-off-recovery").click();
   await expect(manager.locator("#operation-status")).toContainText("Recovery is off");
-  await expect(manager.locator("#recovery-status")).toBeHidden();
+  await expect(manager.locator("#recovery-status")).toHaveText("Off");
   expect(await stored(manager, "recovery")).toBeUndefined();
 });
 
@@ -199,12 +196,12 @@ test("a rotation renews the copy with the code, and says so if it was left out",
 
   await rotate(manager, code);
   await expect(manager.locator("#operation-status")).toHaveText(/^Key rotated\. .*earlier mail\.$/);
-  await expect(manager.locator("#recovery-status")).toContainText("on since");
+  await expect(manager.locator("#recovery-status")).toContainText("On since");
   const second = (await manager.locator("#identity-fingerprint").textContent())!;
 
   await rotate(manager);
   await expect(manager.locator("#operation-status")).toContainText("Your recovery code is now out of date.");
-  await expect(manager.locator("#recovery-status")).toHaveText("Recovery code: out of date");
+  await expect(manager.locator("#recovery-status")).toHaveText("Out of date");
   const third = (await manager.locator("#identity-fingerprint").textContent())!;
   await lock(manager);
 
@@ -221,7 +218,7 @@ test("a rotation renews the copy with the code, and says so if it was left out",
   await expect(manager.locator("#identity-fingerprint")).toHaveText(second);
 
   // The passphrase is remembered after all: the kept file brings the newest key back.
-  await open(manager, "backup-options");
+  await openSetting(manager, "restore-file");
   await manager.locator("#restore-file").setInputFiles({ ...SAVED, buffer: kept });
   await manager.locator("#restore-passphrase").fill(PASSPHRASE);
   await manager.locator("#restore-backup").click();
@@ -242,7 +239,7 @@ test("a recovery file and the code bring the identity to another browser", async
   const theirs = await createIdentity(otherUser.context, otherUser.extensionId, "Mallory", "mallory@example.test");
   await turnOn(theirs);
   await lock(theirs);
-  await open(theirs, "backup-options");
+  await openSetting(theirs, "recover-file");
   await theirs.locator("#recover-file").setInputFiles({ ...SAVED, buffer: file });
   await theirs.locator("#recover-file-code").fill(code);
   await theirs.locator("#recover-file-passphrase").fill(NEW);
@@ -254,5 +251,5 @@ test("a recovery file and the code bring the identity to another browser", async
   expect(await stored(theirs, "recovery")).toBeUndefined();
   await unlock(theirs, NEW);
   await expect(theirs.locator("#identity-fingerprint")).toHaveText(fingerprint);
-  await expect(theirs.locator("#recovery-status")).toBeHidden();
+  await expect(theirs.locator("#recovery-status")).toHaveText("Off");
 });

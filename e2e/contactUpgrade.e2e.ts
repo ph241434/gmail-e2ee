@@ -2,7 +2,7 @@
 // browser. The rules themselves are covered in tests/contactUpgrade.test.ts.
 import type { Page } from "@playwright/test";
 import { generateIdentityKey } from "../src/pgp/keys";
-import { addContact, createIdentity, expect, test } from "./fixtures";
+import { addContact, createIdentity, expect, openMessageTools, test } from "./fixtures";
 
 const DATABASE = "gmail-e2ee-openpgp-contacts";
 const ALICE = { name: "Alice", email: "alice@example.test" };
@@ -58,8 +58,9 @@ for (const version of [1, 2, 3]) {
     expect(await savedVersion(manager)).toBe(version);
 
     await manager.reload();
-    await expect(manager.locator("#recipient-contact option")).toHaveText(["Unsaved key", `Alice (${ALICE.email})`]);
+    await expect(manager.locator("#recipient-contact option")).toHaveText(["Unsaved key", `Alice (${ALICE.email})`, "Yourself"]);
     expect(await savedVersion(manager)).toBe(4);
+    await openMessageTools(manager);
     await manager.locator("#recipient-contact").selectOption({ index: 1 });
     await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified contact");
     await expect(manager.locator("#recipient-fingerprint")).toHaveText(fingerprint);
@@ -73,6 +74,7 @@ test("a key manager older than the saved contacts says to reload, and keeps sayi
   await upgradeFurther(manager);
 
   // In a tab that was already open, the next use of a contact fails with the reason.
+  await openMessageTools(manager);
   await manager.locator("#recipient-contact").selectOption({ index: 0 });
   await manager.locator("#recipient-contact").selectOption({ index: 1 });
   await expect(manager.locator("#operation-status")).toContainText(NEWER);
@@ -82,6 +84,6 @@ test("a key manager older than the saved contacts says to reload, and keeps sayi
   await expect(manager.locator("#operation-status")).toHaveText("Unlocked from another window.");
   await expect(manager.locator("#contact-storage-problem")).toContainText(NEWER);
   await expect(manager.locator("#contact-storage-problem")).toBeVisible();
-  await expect(manager.locator("#recipient-contact option")).toHaveText(["Unsaved key"]);
+  await expect(manager.locator("#recipient-contact option")).toHaveText(["Unsaved key", "Yourself"]);
   expect(await savedVersion(manager)).toBe(5);
 });

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateIdentityKey } from "../src/pgp/keys";
-import { addContact, createIdentity, expect, PASSPHRASE, test } from "./fixtures";
+import { addContact, createIdentity, expect, openContact, openSetting, PASSPHRASE, test } from "./fixtures";
 
 const PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist-package", "gmail-e2ee");
 const ALICE = { name: "Alice", email: "alice@example.test" };
@@ -28,8 +28,6 @@ async function openManager(context: BrowserContext, extensionId: string): Promis
   const page = context.pages().find((open) => open.url() === url) ?? await context.newPage();
   if (page.url() !== url) await page.goto(url);
   await expect(page.locator("#app")).toHaveAttribute("aria-busy", "false");
-  // Open every section, so that the test does not depend on which of them start closed.
-  await page.locator("details").evaluateAll((all) => { for (const details of all) (details as HTMLDetailsElement).open = true; });
   return page;
 }
 
@@ -37,7 +35,7 @@ test("the package takes over an identity and contacts from another copy, and kee
   const old = await createIdentity(user.context, user.extensionId, "Pavel", "pavel@example.test");
   await addContact(old, (await generateIdentityKey(ALICE)).toPublic().armor(), { verify: true });
   const fingerprint = await old.locator("#identity-fingerprint").textContent();
-  await old.locator("#backup-options").evaluate((details: HTMLDetailsElement) => { details.open = true; });
+  await openSetting(old, "backup-passphrase");
   await old.locator("#backup-passphrase").fill(PASSPHRASE);
   const download = old.waitForEvent("download");
   await old.locator("#download-backup").click();
@@ -50,6 +48,7 @@ test("the package takes over an identity and contacts from another copy, and kee
     expect(first.extensionId).not.toBe(user.extensionId);
     try {
       const manager = await openManager(first.context, first.extensionId);
+      await openSetting(manager, "restore-file");
       await manager.locator("#restore-file").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer: backup });
       await manager.locator("#restore-passphrase").fill(PASSPHRASE);
       await manager.locator("#restore-backup").click();
@@ -57,7 +56,7 @@ test("the package takes over an identity and contacts from another copy, and kee
       await manager.locator("#confirm-vault-action").click();
       await expect(manager.locator("#operation-status")).toHaveText("Backup restored and unlocked. 1 contact added.");
       await expect(manager.locator("#identity-fingerprint")).toHaveText(fingerprint!);
-      await manager.locator("#recipient-contact").selectOption({ label: `Alice (${ALICE.email})` });
+      await openContact(manager, "Alice");
       await expect(manager.locator("#recipient-trust-status")).toHaveText("Verified contact");
     } finally {
       await first.context.close();

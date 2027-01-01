@@ -24,9 +24,10 @@ Implemented:
 - the contact email must be one of the key's self-signed user IDs
 - mail signed only with a replaced key is refused, unless this browser verified that exact message before the key was replaced
 - tested round trips with a real GnuPG in both directions
+- a key manager that says what to do next, from the first identity to the first verified contact
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 298 unit tests, plus 108 browser tests that load the built extension into Chromium
+- 301 unit tests, plus 111 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -45,16 +46,16 @@ The costs: the private key lives as bytes in JavaScript memory instead of a non-
 
 ## Architecture
 
-The app runs in the browser with TypeScript, Vite and OpenPGP.js. Each user has one identity key that both signs and decrypts. Two cards choose which public keys are in use:
+The app runs in the browser with TypeScript, Vite and OpenPGP.js. Each user has one identity key that both signs and decrypts. Two choices, under **Write without Gmail**, set which public keys are in use:
 
 - **Encrypt to** (recipient): the key a new message is encrypted for.
 - **Expected signer** (sender): the key a message being read must be signed by.
 
-After unlock, both cards hold your own key, so you can try a full round trip immediately. Your own key is trusted automatically because it came out of your own vault.
+After unlock, both are set to your own key, so you can try a full round trip immediately. Your own key is trusted automatically because it came out of your own vault.
 
 ### Sending
 
-1. The recipient card's key must be verified (or be your own).
+1. The chosen recipient's key must be verified (or be your own).
 2. For a saved contact, the stored record is re-read and must still be verified for this exact fingerprint.
 3. OpenPGP.js creates a literal data packet, signs it with your Ed25519 key, then encrypts the signed message with a fresh AES-256 session key.
 4. The session key is wrapped separately for the recipient's Cv25519 subkey and for your own, so your sent copy stays readable.
@@ -88,7 +89,7 @@ The vault deliberately uses this Web Crypto layer rather than OpenPGP's own pass
 
 Lock zeroes the private key's secret parameters through OpenPGP.js and drops every reference. This is best effort; JavaScript cannot guarantee memory erasure.
 
-**Rotate key** (under Advanced key options, while unlocked) generates a new key for the same name and email and re-seals the vault with the old key kept as a retired key. Retired keys are tried when decrypting and are never used to sign. Contacts must import and verify the new public key. **Replace vault**, by contrast, starts a new identity and discards the old keys.
+**Rotate key** (in Settings, while unlocked) generates a new key for the same name and email and re-seals the vault with the old key kept as a retired key. Retired keys are tried when decrypting and are never used to sign. Contacts must import and verify the new public key. **Replace vault**, by contrast, starts a new identity and discards the old keys.
 
 **Change passphrase** (in the same place, also while unlocked) asks for the current passphrase and twice for the new one. It seals the same current and retired keys again with a fresh salt and IV, opens the result and compares every key before saving it, and then locks every window that shares the unlocked identity. If that lock fails, the page says so: the new passphrase applies, but the other windows have to be closed, or locked with the toolbar button. The fingerprint, the public key, contacts and their verification do not change, and earlier mail stays readable. Nothing is saved if the vault was changed or the identity was locked in another window meanwhile, or if the write fails; the old passphrase then stays valid. Two things it cannot do:
 
@@ -99,11 +100,11 @@ The passphrase policy requires 12 to 1,024 characters. A forgotten passphrase ca
 
 ### Recovery code
 
-Recovery is optional and off until you turn it on (`src/pgp/recovery.ts`). While the vault is unlocked, **Create recovery code** under Advanced key options asks for the vault passphrase and shows a random code of 32 letters and digits, once. Write it on paper and type it back. Only then is a **recovery copy** saved beside the vault: the same current and retired keys, sealed by the same routine with the code in place of the passphrase. The vault and backup formats do not change.
+Recovery is optional and off until you turn it on (`src/pgp/recovery.ts`). While the vault is unlocked, **Recovery code** in Settings asks for the vault passphrase and shows a random code of 32 letters and digits, once. Write it on paper and type it back. Only then is a **recovery copy** saved beside the vault: the same current and retired keys, sealed by the same routine with the code in place of the passphrase. The vault and backup formats do not change.
 
 - **The code** holds 150 random bits, without the letters I, L, O and U. Two of its characters catch typing mistakes. Capitals, spaces and dashes do not matter. The code itself is never saved, and neither is a hint or a fingerprint of it.
 - **If you forget the passphrase,** choose **Forgot your passphrase? Use your recovery code** on the locked key manager page. The code opens the copy, the page shows whose identity it is, and you set a new passphrase. Your keys, contacts and mail are as before. Nothing is saved if another window has unlocked or replaced the vault meanwhile. Create a new code afterwards, because the old one has been typed into a computer.
-- **For a lost computer or browser profile,** download the recovery file and keep it apart from the code. **Recover from file** under Backup and import opens it in another browser. It holds no contacts; a backup does.
+- **For a lost computer or browser profile,** download the recovery file and keep it apart from the code. **Recover from a recovery file** in Settings opens it in another browser. It holds no contacts; a backup does.
 - **Changing the passphrase** does not affect the code. **Rotating the key** does, because the copy lacks the new key: enter the code while rotating to renew the copy, or replace the code later. Until then the page says that recovery is out of date. Recovering from such a copy would lose the newer key, so the page names it first and offers to download the locked vault, which can be restored if you remember its passphrase.
 - **Replacing or restoring** another identity, or deleting the vault, removes the recovery copy.
 
@@ -111,7 +112,7 @@ It does not help a vault that was locked before a code was set up. Whoever has t
 
 ### Backup, restore, export and import
 
-Everything is under **Backup and import** (`src/pgp/identityBackup.ts`):
+Everything is under **Settings** (`src/pgp/identityBackup.ts`):
 
 - **Download backup** asks for the vault passphrase and saves one JSON file. It holds the vault with its retired keys, and your contacts with their verification, key history and every recorded revocation. All of it is sealed together with AES-256-GCM under a key derived from the vault passphrase, so the file shows no name, address or key, and a change to it is noticed. It opens only with the passphrase the vault has at that moment, and is as strong as that passphrase. Changing the vault passphrase later does not change files you already have.
 - **Restore backup** opens the file with its passphrase first and saves it only if that succeeds, so a damaged file or wrong passphrase can never replace a working vault. If the backup adds contacts or ends trust in one, it first lists every one of them, and which will be trusted as verified. **Cancel** there restores nothing.
@@ -152,13 +153,13 @@ Fingerprints are OpenPGP fingerprints (40 hex digits for v4 keys), shown in the 
 
 `resolveRecipients` in `src/contacts/recipients.ts` turns a list of addresses into keys. An address is ready only if it is your own or a saved contact whose current key is verified. If any address is unknown, unverified, or has a changed, expired or revoked key, nothing is encrypted and each problem is listed. Sending to some recipients while silently leaving one out would be worse than stopping.
 
-In the demo page, the **Encrypt to** card supplies the main recipient and **Also send to** takes more addresses.
+In the key manager, under **Write without Gmail**, the **Encrypt to** list supplies the main recipient and **Also send to** takes more addresses.
 
 ## Interoperability
 
 `tests/gpgInterop.test.ts` drives a real `gpg` binary: GnuPG generates a key, decrypts a message from this app and validates its signature, and encrypts a signed message that this app decrypts and verifies. It also imports a private key exported by this app, and this app imports one exported by GnuPG. The test skips itself when `gpg` is not on PATH. GitHub's Ubuntu runners include it, and on Windows the copy in Git for Windows works.
 
-To try it by hand, copy your public key with **Copy my public key**, import it with `gpg --import`, and paste any message from **Encrypted message (OpenPGP)** into `gpg --decrypt`.
+To try it by hand, copy your public key with **Copy my public key**, import it with `gpg --import`, and paste a message made under **Encrypt or decrypt without Gmail** into `gpg --decrypt`.
 
 **Known issue: exported private keys and GnuPG 2.4.8 on Ubuntu 26.04.** That build (GnuPG 2.4.8 with libgcrypt 1.12.0, also what the CI runner has) does not reliably accept a private key exported by this app. The same key file is accepted or rejected, with "Bad passphrase" or with "Bad secret key" for the encryption subkey, depending on things that have nothing to do with the key, such as the length of the path to GnuPG's home folder. That points to a defect on the GnuPG side, but the cause has not been found, and the same GnuPG handles keys it exported itself. GnuPG 2.4.7 with libgcrypt 1.9.4 (the copy in Git for Windows) accepts this app's keys. Messages, public keys, and importing a GnuPG key into this app are not affected. The test for exported keys is skipped on the affected build.
 
@@ -248,11 +249,11 @@ npm run test:e2e
 ```
 
 1. Enter your name, email and a passphrase, then select **Create identity**. On a later visit, enter the passphrase and select **Unlock**.
-2. Select **Sign and encrypt**, then **Decrypt and verify**, to try a round trip to yourself.
-3. To write to someone else, open **Public key text** on the **Encrypt to** card, paste their armored public key, select **Import recipient key**, optionally **Save as contact**, compare the fingerprint with them, and tick the checkbox. To include more people, list the emails of other verified contacts in **Also send to**.
-4. To read their reply, import their key on the **Expected signer** card the same way, paste their message, and select **Decrypt and verify**.
+2. Open **Write without Gmail**, write a message, and select **Sign and encrypt**, then **Decrypt and verify**, to try a round trip to yourself.
+3. To write to someone else, select **Add a contact**, paste their armored public key, select **Import public key**, then **Save as contact**. Compare the fingerprint with them and tick the checkbox. To include more people, list the emails of other verified contacts in **Also send to**.
+4. To read their reply, open **Write without Gmail**, choose them under **Expected signer**, paste their message, and select **Decrypt and verify**.
 
-Under **Advanced key options** you can use a temporary identity that is never saved, change your passphrase, rotate your key, or replace or delete the saved vault. Under **Backup and import** you can download or restore a backup, export your key for other OpenPGP apps, or import a key you already have.
+Under **Settings** you can download or restore a backup, set up a recovery code, change your passphrase, rotate your key, export it for other OpenPGP apps, import a key you already have, use a temporary identity that is never saved, or replace or delete the saved vault.
 
 The old RSA prototype's data (`gmail-e2ee` and `gmail-e2ee-contacts` databases) is left untouched and is not read by this branch.
 
@@ -295,10 +296,12 @@ src/
   trust/publicKeyTrust.ts       session-only verification state
   ui/
     contactController.ts        contact pickers, editors and history
+    setupGuide.ts               what to do next, and what the page remembers about it
     keySession.ts               active identity and card bindings
     recoveryPanel.ts            setting up, using and turning off the recovery code
     sessionBridge.ts            hook for sharing the unlocked identity between pages
   main.ts                       page layout and workflow
+  keyManager.css                styles of the key manager page alone
 tests/
   contactBackup.test.ts
   contacts.test.ts

@@ -182,10 +182,9 @@ export class RecoveryPanel {
         ? "A new code replaces the old one here. A recovery file you downloaded earlier still opens with the code it was made for."
         : "Optional. A code on paper lets you set a new passphrase if you forget yours. It cannot be set up once you are locked out.";
     const status = element("recovery-status");
-    status.hidden = !on;
     status.textContent = state === "outdated"
-      ? "Recovery code: out of date"
-      : on ? `Recovery code: on since ${new Date((this.saved as RecoveryCopy).createdAt).toLocaleDateString()}` : "";
+      ? "Out of date"
+      : on ? `On since ${new Date((this.saved as RecoveryCopy).createdAt).toLocaleDateString()}` : "Off";
     this.options.hidden = mode !== "locked" || !on;
     // Like restoring a backup, but it sets a passphrase, so it starts from a locked or empty browser.
     this.fileForm.hidden = mode !== "locked" && mode !== "setup";

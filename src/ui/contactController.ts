@@ -6,15 +6,18 @@ import { contactSigners, listTrustedSigners, ownSigners, type TrustedSigner } fr
 import type { UnlockedIdentity } from "../pgp/identityVault";
 import { formatFingerprint, inspectPublicKey, type KeyValidity } from "../pgp/keys";
 import { ContactStore, type DamagedContact } from "../storage/contactStorage";
-import { markPublicKeyUnverified, markPublicKeyVerified } from "../trust/publicKeyTrust";
+import { isPublicKeyVerified, markPublicKeyUnverified, markPublicKeyVerified } from "../trust/publicKeyTrust";
 import type { KeySession } from "./keySession";
 import { getSessionBridge } from "./sessionBridge";
 
 /** Which binding a card controls: the key we encrypt to, or the signer we require. */
 export type BindingSlot = "recipient" | "sender";
 
+/** The choice of the user's own key in the lists. Contact IDs are UUIDs, so none can be this. */
+const OWN_KEY = "own";
+
 const SLOTS = ["recipient", "sender"] as const;
-const DEFAULT_NAMES: Record<BindingSlot, string> = { recipient: "Recipient", sender: "Sender" };
+const PICKER_LABELS: Record<BindingSlot, string> = { recipient: "Encrypt to", sender: "Expected signer" };
 
 interface ContactView {
   slot: BindingSlot;
@@ -36,6 +39,10 @@ interface ContactUiActions {
   changed: () => void;
   status: (message: string) => void;
   confirm: (title: string, message: string) => Promise<boolean>;
+  /** Shows the contact card. */
+  open: () => void;
+  /** Leaves the contact card, because its contact is gone. */
+  close: () => void;
 }
 
 export class ContactController {
@@ -46,6 +53,8 @@ export class ContactController {
   });
   private readonly views: Record<BindingSlot, ContactView>;
   private contacts: Contact[] = [];
+  /** Whether each listed contact's key can still be used, by contact ID. */
+  private validity = new Map<string, KeyValidity>();
   private ready = false;
   private busy = false;
 
@@ -75,6 +84,31 @@ export class ContactController {
 
   isOwnKey(slot: BindingSlot): boolean {
     return this.session.isOwnKey(this.fingerprint(slot));
+  }
+
+  /** True once the saved contacts were read and there are none. */
+  get isEmpty(): boolean {
+    return this.ready && !this.contacts.length && !document.getElementById("damaged-contacts");
+  }
+
+  get counts(): { contacts: number; verifiedContacts: number } {
+    return {
+      contacts: this.contacts.length,
+      verifiedContacts: this.contacts.filter((contact) => this.describe(contact) === "Verified").length
+    };
+  }
+
+  /** Empties the contact card, ready for someone else's public key. */
+  startNewContact(): Promise<void> {
+    return this.choose("recipient", "");
+  }
+
+  /** Puts a contact that still has to be verified on the contact card. */
+  async showFirstUnverified(): Promise<void> {
+    const waiting = this.contacts.filter((contact) => ["Not verified", "Key changed"].includes(this.describe(contact)));
+    const next = waiting.find(({ id }) => id === this.views.recipient.contact?.id) ?? waiting[0];
+    if (next && next.id !== this.views.recipient.contact?.id) await this.choose("recipient", next.id);
+    if (next) this.actions.open();
   }
 
   /** Saved contacts, for resolving extra recipients by email and for the record of verified messages. */
@@ -112,7 +146,10 @@ export class ContactController {
       const current = this.contacts.find((candidate) => candidate.id === contact.id);
       if (this.views[slot].contact !== contact) continue;
       // An unchanged contact is left alone, so nothing being typed on its card is lost.
-      if (!current) this.clearView(slot);
+      if (!current) {
+        this.clearView(slot);
+        if (slot === "recipient") this.actions.close();
+      }
       else if (JSON.stringify(current) !== JSON.stringify(contact)) await this.applyToBindings(current);
     }
     this.actions.changed();
@@ -237,9 +274,8 @@ export class ContactController {
 
   private mount(slot: BindingSlot): ContactView {
     document.getElementById(`${slot}-contact-picker`)!.innerHTML = `
-      <label for="${slot}-contact">Saved contact</label>
-      <select id="${slot}-contact" disabled><option value="">Unsaved key</option></select>
-      <p id="${slot}-key-warning" class="key-warning" role="alert" hidden></p>`;
+      <label for="${slot}-contact">${PICKER_LABELS[slot]}</label>
+      <select id="${slot}-contact" disabled><option value="">Unsaved key</option></select>`;
     document.getElementById(`${slot}-contact-editor`)!.innerHTML = `
       <form id="${slot}-contact-form" class="contact-form">
         <div><label for="${slot}-contact-name">Contact name</label>
@@ -265,16 +301,7 @@ export class ContactController {
       keyText: document.getElementById(`${slot}-public-key`) as HTMLTextAreaElement
     };
     view.select.addEventListener("change", () => {
-      const id = view.select.value;
-      this.setKey(slot);
-      view.contact = undefined;
-      this.actions.changed();
-      void this.actions.run("Loading contact...", async () => {
-        if (id) await this.apply(slot, await this.store.get(id));
-        else this.clearView(slot);
-        this.actions.changed();
-        this.actions.status(id ? "Contact loaded." : "Using an unsaved public key.");
-      }).then(() => view.select.focus());
+      void this.choose(slot, view.select.value).then(() => view.select.focus());
     });
     document.getElementById(`${slot}-contact-form`)!.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -290,7 +317,10 @@ export class ContactController {
         await this.reloadList();
         this.actions.changed();
         this.actions.status("Contact saved. A new contact or changed email requires fingerprint verification.");
-      }).then(() => view.save.focus());
+      }).then(() => {
+        if (view.save.checkVisibility()) view.save.focus();
+        else document.getElementById(`verify-${slot}-key`)!.focus();
+      });
     });
     view.remove.addEventListener("click", async () => {
       const contact = view.contact;
@@ -304,9 +334,79 @@ export class ContactController {
         this.actions.changed();
         this.actions.status("Contact deleted. Active trust for that contact was cleared.");
       });
-      view.select.focus();
+      if (slot === "recipient") this.actions.close();
+      else view.select.focus();
     });
     return view;
+  }
+
+  /** Puts the user's own key into a card, to write to themselves or read their own messages. */
+  private chooseOwn(slot: BindingSlot): Promise<void> {
+    return this.actions.run("Loading your key...", async () => {
+      const own = this.session.identity?.publicKey.armoredKey;
+      if (!own) return;
+      this.clearView(slot);
+      await this.importKey(slot, own);
+    });
+  }
+
+  /** Loads a saved contact into a card, or empties the card for a key that is not saved. */
+  private choose(slot: BindingSlot, id: string): Promise<void> {
+    if (id === OWN_KEY) return this.chooseOwn(slot);
+    this.setKey(slot);
+    this.views[slot].contact = undefined;
+    this.actions.changed();
+    return this.actions.run("Loading contact...", async () => {
+      if (id) await this.apply(slot, await this.store.get(id));
+      else this.clearView(slot);
+      this.actions.changed();
+      // The view for a new contact explains itself.
+      this.actions.status(id ? "Contact loaded." : slot === "recipient" ? "" : "Using an unsaved public key.");
+    });
+  }
+
+  private describe(contact: Contact): string {
+    const validity = this.validity.get(contact.id);
+    if (contact.key.status === "revoked" || validity === "revoked") return "Key revoked";
+    if (validity !== "valid") return "Key expired";
+    return { verified: "Verified", changed: "Key changed", unverified: "Not verified" }[contact.key.status];
+  }
+
+  /** The list of contacts. Built with text nodes only: names come from other people's keys. */
+  private renderList(): void {
+    const names = this.contacts.map(({ name }) => name);
+    document.getElementById("contact-list")!.replaceChildren(...this.contacts.map((contact) => {
+      const status = this.describe(contact);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.contact = contact.id;
+      for (const [className, text] of [["contact-name", contact.name], ["contact-email", contact.email], ["row-state", status]]) {
+        const part = document.createElement("bdi");
+        part.className = className;
+        part.textContent = text;
+        // The address is on the contact's own view. Here it only tells two people of one name apart.
+        part.hidden = className === "contact-email" && names.filter((name) => name === contact.name).length < 2;
+        button.append(part);
+      }
+      button.classList.toggle("is-verified", status === "Verified");
+      button.addEventListener("click", () => void this.choose("recipient", contact.id).then(() => {
+        if (this.views.recipient.contact?.id === contact.id) this.actions.open();
+      }));
+      const item = document.createElement("li");
+      item.append(button);
+      return item;
+    }));
+    document.getElementById("contact-list-empty")!.hidden = !this.ready || this.contacts.length > 0;
+  }
+
+  /** The user's own key can be chosen for as long as an identity is active. */
+  private renderOwnChoice(slot: BindingSlot): void {
+    const { select } = this.views[slot];
+    const listed = select.querySelector<HTMLOptionElement>(`option[value="${OWN_KEY}"]`);
+    if (!this.session.identity) listed?.remove();
+    else if (!listed) select.add(new Option("Yourself", OWN_KEY));
+    if (this.isOwnKey(slot)) select.value = OWN_KEY;
+    else if (select.value === OWN_KEY) select.value = this.views[slot].contact?.id ?? "";
   }
 
   private async apply(slot: BindingSlot, contact: Contact): Promise<void> {
@@ -367,16 +467,20 @@ export class ContactController {
       this.showStorageProblem(error instanceof Error ? error.message : "Unable to read saved contacts.");
       throw error;
     }
+    const { contacts, damaged } = readable;
+    const validity = await Promise.all(contacts.map(async ({ id, key }): Promise<[string, KeyValidity]> =>
+      [id, (await inspectContactKey(key.publicKeyArmored)).validity]));
     this.showStorageProblem();
     this.ready = true;
-    const { contacts, damaged } = readable;
     this.contacts = contacts;
+    this.validity = new Map(validity);
     this.showDamaged(damaged);
     for (const view of Object.values(this.views)) {
       view.select.replaceChildren(new Option("Unsaved key", ""));
       for (const contact of this.contacts) view.select.add(new Option(`${contact.name} (${contact.email})`, contact.id));
       view.select.value = view.contact?.id ?? "";
     }
+    this.renderList();
   }
 
   /** Stays on screen, unlike the status line: an empty list alone would look as if the contacts were gone. */
@@ -389,7 +493,7 @@ export class ContactController {
     notice.className = "key-warning";
     notice.setAttribute("role", "alert");
     notice.textContent = message;
-    document.getElementById("recipient-contact-picker")!.append(notice);
+    document.getElementById("contact-notices")!.append(notice);
   }
 
   /** Names saved contacts that failed their checks, with a way to delete them. */
@@ -419,20 +523,26 @@ export class ContactController {
       line.append(remove);
       notice.append(line);
     }
-    document.getElementById("recipient-contact-picker")!.append(notice);
+    document.getElementById("contact-notices")!.append(notice);
   }
 
   private render(): void {
+    for (const button of document.querySelectorAll<HTMLButtonElement>("#contact-list button")) {
+      button.disabled = this.busy || !this.ready;
+    }
     for (const slot of SLOTS) {
       const view = this.views[slot];
       const key = view.contact?.key;
       const own = this.isOwnKey(slot);
       const changed = key?.status === "changed" && key.fingerprint === this.fingerprint(slot);
-      const displayName = own ? "You" : view.contact?.name ?? DEFAULT_NAMES[slot];
+      const loaded = !!this.fingerprint(slot);
+      const verified = this.isVerified(slot);
+      this.renderOwnChoice(slot);
       view.select.disabled = this.busy || !this.ready;
       view.name.disabled = this.busy || !this.ready;
       view.email.disabled = this.busy || !this.ready;
       view.save.disabled = this.busy || !this.ready || own || (!view.contact && !this.fingerprint(slot));
+      view.save.classList.toggle("secondary-button", !!view.contact);
       view.save.textContent = view.contact ? "Save contact details" : "Save as contact";
       view.remove.hidden = !view.contact;
       view.remove.disabled = this.busy;
@@ -443,10 +553,34 @@ export class ContactController {
           ? "The owner revoked this key, or withdrew this address from it. Ask for their new public key and load it below."
           : "This key has expired. Ask for an updated public key and load it below."
         : changed ? "Key changed. Compare this fingerprint again before use." : "";
-      document.getElementById(`${slot}-key-name`)!.textContent = displayName;
-      document.getElementById(`${slot}-verification-label`)!.textContent = own
+      const text = (part: string, value: string) => { document.getElementById(`${slot}-${part}`)!.textContent = value; };
+      text("key-name", own ? "You" : view.contact?.name ?? (loaded ? "Not saved" : ""));
+      text("key-email", own ? this.session.identity?.publicKey.primaryUser.email ?? "" : view.contact?.email ?? "");
+      text("verification-label", own
         ? "This is your own key from your identity vault."
-        : `I compared this fingerprint with ${displayName} through a separate trusted channel.`;
+        : `I compared it with ${view.contact?.name ?? "its owner"} in person, by phone or another way I trust, and every group matches.`);
+      const compare = document.getElementById(`${slot}-compare`)!;
+      compare.hidden = !loaded || own || unusable || verified;
+      compare.textContent = `${view.contact || slot === "sender" ? "" : "To use this key once without saving it, check it first. "}Call or meet ${
+        view.contact?.name ?? "its owner"} and ask them to read out their fingerprint. Do not ask by email, where the answer could be faked. If it does not match, do not use this key.`;
+      // A card without a key has nothing to compare. One that is not saved yet needs its form first.
+      const card = compare.closest<HTMLElement>(".key-card")!;
+      const before = card.dataset.state;
+      card.dataset.state = !loaded && !view.contact ? "empty" : view.contact || own ? "saved" : "unsaved";
+      if (slot === "recipient") {
+        const details = document.getElementById("recipient-key-details") as HTMLDetailsElement;
+        if (card.dataset.state !== "saved") details.open = true;
+        // Saved just now: comparing the fingerprint comes next.
+        else if (before !== "saved") details.open = false;
+        document.getElementById("contact-heading")!.textContent = own
+          ? "This is your own key"
+          : !view.contact ? "Add a contact"
+          : verified || unusable || !loaded ? view.contact.name : `Is this really ${view.contact.name}\u2019s key?`;
+        document.getElementById("message-target")!.textContent = loaded && !own && !verified
+          ? "Their key must be verified first. Open them under Contacts."
+          : loaded || view.contact ? "" : "Choose who to write to.";
+      }
+      view.save.form!.hidden = own || card.dataset.state === "empty";
       view.history.replaceChildren();
       const summary = document.createElement("p");
       summary.textContent = key ? `First seen: ${key.firstSeenAt}. Verified: ${key.verifiedAt ?? "not verified"}.` : "No saved key for this binding.";
@@ -457,6 +591,11 @@ export class ContactController {
         view.history.append(item);
       }
     }
+  }
+
+  private isVerified(slot: BindingSlot): boolean {
+    const trust = slot === "recipient" ? this.session.recipientTrust : this.session.senderTrust;
+    return isPublicKeyVerified(trust, this.fingerprint(slot));
   }
 
   private fingerprint(slot: BindingSlot): string | undefined {

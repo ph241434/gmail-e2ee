@@ -3,8 +3,8 @@
 import type { FrameLocator, Page } from "@playwright/test";
 import * as openpgp from "openpgp";
 import {
-  addContact, composeEncrypted, composeFrame, countWork, createIdentity, expect, letGo, openMail, ownPublicKey, PASSPHRASE,
-  test, writeMessage
+  addContact, composeEncrypted, composeFrame, countWork, createIdentity, expect, importContactKey, letGo, openMail, openMessageTools, openSetting, ownPublicKey,
+  PASSPHRASE, startContact, test, writeMessage
 } from "./fixtures";
 
 const ME = "pavel@example.test";
@@ -115,6 +115,7 @@ const revokedCopy = async (key: openpgp.PrivateKey) => (await openpgp.revokeKey(
 
 /** Encrypts to yourself in the key manager, then decrypts the result there. */
 async function showDecrypted(manager: Page, text: string): Promise<void> {
+  await openMessageTools(manager);
   await manager.locator("#plaintext").fill(text);
   await manager.locator("#encrypt").click();
   await expect(manager.locator("#encrypted-package")).toHaveValue(/BEGIN PGP MESSAGE/);
@@ -207,7 +208,7 @@ test("2: a rotation that finishes after a lock saves the new key but leaves it l
   const manager = await createIdentity(context, extensionId, "First", ME);
   const before = await manager.locator("#identity-fingerprint").textContent();
   const popup = await openPopup(manager, extensionId);
-  await manager.locator("#advanced-key-options > summary").click();
+  await openSetting(manager, "rotate-passphrase");
   await manager.locator("#rotate-passphrase").fill(PASSPHRASE);
   await manager.locator("#rotate-key").click();
   await holdNextCrypto(manager);
@@ -229,14 +230,11 @@ test("3: an older copy of a revoked key cannot be used as an unsaved key", async
   const manager = await createIdentity(context, extensionId, "First", ME);
   const alice = await newKey(ALICE);
   await addContact(manager, armorOf(alice), { verify: true });
-  await manager.locator("#recipient-public-key").fill(await revokedCopy(alice));
-  await manager.locator("#import-recipient-key").click();
+  await importContactKey(manager, await revokedCopy(alice));
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Key revoked");
 
-  await manager.locator("#recipient-contact").selectOption({ label: "Unsaved key" });
-  await expect(manager.locator("#operation-status")).toHaveText("Using an unsaved public key.");
-  await manager.locator("#recipient-public-key").fill(armorOf(alice));
-  await manager.locator("#import-recipient-key").click();
+  await startContact(manager);
+  await importContactKey(manager, armorOf(alice));
   await expect(manager.locator("#operation-status")).toContainText("revoked");
   await expect(manager.locator("#verify-recipient-key")).toBeDisabled();
   await expect(manager.locator("#encrypt")).toBeDisabled();
@@ -317,15 +315,16 @@ test("7: a lock during the last check keeps the message out of the email", async
 test("8: a different identity does not inherit the key manager's draft or recipients", async ({ context, extensionId }) => {
   const manager = await createIdentity(context, extensionId, "First", ME);
   const other = await openManager(manager);
+  await openMessageTools(manager);
   await manager.locator("#plaintext").fill("written by First");
   await manager.locator("#extra-recipients").fill(BOB.email);
-  await other.locator("#advanced-key-options > summary").click();
+  await openSetting(other, "replace-name");
   await other.locator("#replace-name").fill("Second");
   await other.locator("#replace-email").fill("second@example.test");
   await other.locator("#new-vault-passphrase").fill(PASSPHRASE);
   await other.locator("#replace-vault").click();
   await other.locator("#confirm-vault-action").click();
-  await expect(manager.locator("#identity-user-id")).toContainText("Second");
+  await expect(manager.locator("#home-heading")).toHaveText("Second");
   await expect(manager.locator("#plaintext")).toHaveValue("");
   await expect(manager.locator("#extra-recipients")).toHaveValue("");
 });
@@ -335,7 +334,7 @@ test("8: every window shows the address of a reissued key", async ({ context, ex
   const key = await newKey(ALICE);
   const reissued = (await openpgp.reformatKey({ privateKey: key, userIDs: [BOB], format: "object" })).privateKey;
   const importKey = async (armored: string) => {
-    await manager.locator("#backup-options").evaluate((details: HTMLDetailsElement) => { details.open = true; });
+    await openSetting(manager, "import-key-text");
     await manager.locator("#import-key-text").fill(armored);
     await manager.locator("#import-vault-passphrase").fill(PASSPHRASE);
     await manager.locator("#import-key").click();
@@ -358,9 +357,9 @@ test("9: a sender revoked during decryption is not shown as verified", async ({ 
   });
   await addContact(manager, armorOf(alice), { verify: true });
   const reader = await openManager(manager);
+  await openMessageTools(reader);
   await reader.locator("#sender-contact").selectOption({ index: 1 });
   await expect(reader.locator("#sender-trust-status")).toHaveText("Verified contact");
-  await reader.locator("#package-details > summary").click();
   await reader.locator("#encrypted-package").fill(armored);
   await reader.locator("#decrypt").click();
   await expect(reader.locator("#decrypted-message")).toHaveText("signed by a revoked key");
@@ -369,8 +368,7 @@ test("9: a sender revoked during decryption is not shown as verified", async ({ 
   await holdNextCrypto(reader, ["unwrapKey", "deriveKey", "deriveBits", "encrypt", "decrypt"]);
   await reader.locator("#decrypt").click();
   await isHeld(reader);
-  await manager.locator("#recipient-public-key").fill(await revokedCopy(alice));
-  await manager.locator("#import-recipient-key").click();
+  await importContactKey(manager, await revokedCopy(alice));
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Key revoked");
   await letGo(reader);
   await expect(reader.locator("#decrypted-message")).not.toContainText("signed by a revoked key");
@@ -382,6 +380,7 @@ test("9: a message on screen is hidden when its sender's verification is withdra
   const manager = await createIdentity(context, extensionId, "First", ME);
   await addContact(manager, armorOf(await newKey(ALICE)), { verify: true });
   const reader = await openManager(manager);
+  await openMessageTools(reader);
   await showDecrypted(reader, "still on screen");
   await manager.locator("#verify-recipient-key").click();
   await expect(manager.locator("#recipient-trust-status")).toHaveText("Unverified");
