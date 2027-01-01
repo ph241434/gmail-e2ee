@@ -27,7 +27,7 @@ To keep the extension's button in view, select the puzzle piece in Chrome's tool
 1. In the key manager, enter your name, the address of the Gmail account you send from, and a passphrase of at least 12 characters. Select **Create identity**.
 2. Open **Backup and import** and select **Download backup**. Keep the file somewhere other than this computer. It opens only with your passphrase.
 3. Select **Copy my public key** and send it to the person you want to write to. A public key is not secret.
-4. When you have their public key, paste it under **Public key text** on the **Encrypt to** card, select **Import recipient key**, and save it as a contact.
+4. When you have their public key, paste it into the key manager, import it, and save it as a contact.
 5. **Compare fingerprints** with them in a call or in person, not by email. If every character matches, tick the box that marks the key as verified. This step is what stops someone from swapping in their own key.
 
 ## Write and read
