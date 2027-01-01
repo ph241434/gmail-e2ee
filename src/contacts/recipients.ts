@@ -37,6 +37,7 @@ export interface RecipientResolution {
 /** The slice of ContactStore this module needs. */
 export interface ContactLookup {
   findByEmail(email: string): Promise<Contact | undefined>;
+  isRevoked(fingerprint: string): Promise<boolean>;
 }
 
 /** What is saved right now, read in one step. */
@@ -79,6 +80,10 @@ export async function resolveRecipients(
   emails: string[],
   own?: ParsedPublicKey
 ): Promise<RecipientResolution> {
+  // Every message is signed with the user's own key and encrypted to it.
+  if (own && await contacts.isRevoked(own.fingerprint)) {
+    throw new ContactError("Your own key was revoked. Rotate it in the key manager before sending.");
+  }
   const resolution: RecipientResolution = { ready: [], problems: [] };
   for (const email of [...new Set(emails.map(normalizeEmail))]) {
     if (own?.emails.includes(email)) {
@@ -123,8 +128,8 @@ export async function resolveRecipients(
  */
 export async function assertRecipientsUnchanged(contacts: ContactSnapshots, ready: ReadyRecipient[]): Promise<void> {
   const { revisions, revoked } = await contacts.snapshot();
-  const same = ready.every(({ own, fingerprint, contact }) => own ||
-    (!revoked.has(fingerprint) && (!contact || revisions.get(contact.id) === contact.revision)));
+  const same = ready.every(({ own, fingerprint, contact }) => !revoked.has(fingerprint) &&
+    (own || !contact || revisions.get(contact.id) === contact.revision));
   if (!same) throw new ContactError("A recipient's key or verification changed during encryption. Nothing was encrypted for sending; check the recipients and try again.");
 }
 

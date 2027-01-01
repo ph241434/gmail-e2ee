@@ -3,7 +3,7 @@ import { base64ToArrayBuffer, bytesToBase64 } from "../src/crypto/encoding";
 import { getDecryptionKeys, releaseIdentity, type UnlockedIdentity } from "../src/pgp/identityVault";
 import { inspectPublicKey, OPENPGP_CONFIG } from "../src/pgp/keys";
 import { LockedMeanwhileError, UnlockedMeanwhileError, type SessionBridge, type SessionChange, type UnlockAttempt } from "../src/ui/sessionBridge";
-import { AUTO_LOCK_MINUTES, CONTACTS_CHANGED_KEY, LOCK_MARK_KEY, SESSION_KEY } from "./constants";
+import { AUTO_LOCK_MINUTES, CONTACTS_CHANGED_KEY, LOCK_GUARD_DONE, LOCK_GUARD_PORT, LOCK_MARK_KEY, SESSION_KEY } from "./constants";
 
 /** The part of chrome.storage.session this module uses, so tests can substitute it. */
 export interface SessionArea {
@@ -162,6 +162,24 @@ export function commitWhileLocked(commit: () => Promise<void>, area: SessionArea
   });
 }
 
+/**
+ * Passes `commit` to `run`, which saves it and then locks. From the moment `commit` starts, the
+ * background worker stands by: if this page goes away before `run` has ended, the worker locks.
+ * A page that is still there says itself how it went, and tells the user if locking failed.
+ */
+async function withLockGuard(commit: () => Promise<void>, run: (guarded: () => Promise<void>) => Promise<void>): Promise<void> {
+  const guard: { port?: chrome.runtime.Port } = {};
+  try {
+    await run(() => {
+      guard.port = chrome.runtime.connect({ name: LOCK_GUARD_PORT });
+      return commit();
+    });
+  } finally {
+    guard.port?.postMessage(LOCK_GUARD_DONE);
+    guard.port?.disconnect();
+  }
+}
+
 /** Removes an outdated, expired or unreadable identity, but never one that has replaced it meanwhile. */
 function removeUnusable(unusable: unknown, area: SessionArea): Promise<void> {
   return oneAtATime(async () => {
@@ -201,7 +219,8 @@ export async function expireUnlockedIdentity(area: SessionArea = sessionArea()):
   await readUnlockedFingerprint(area);
 }
 
-const EXPIRY_CHECK_MS = 30_000;
+/** How often an open page checks for itself what it may have missed. */
+export const EXPIRY_CHECK_MS = 30_000;
 
 /** Says what a change to the stored identity means, without loading any key. */
 export function describeSessionChange(change: { oldValue?: unknown; newValue?: unknown }): SessionChange {
@@ -260,8 +279,8 @@ export const chromeSessionBridge: SessionBridge = {
   load: () => loadUnlockedIdentity(),
   beginUnlock: () => beginUnlock(),
   save: (identity, attempt, assertCurrent) => publishUnlockedIdentity(identity, attempt, assertCurrent),
-  commitAndLock: (attempt, commit) => commitAndLock(attempt, commit),
-  commitWhileLocked: (commit) => commitWhileLocked(commit),
+  commitAndLock: (attempt, commit) => withLockGuard(commit, (guarded) => commitAndLock(attempt, guarded)),
+  commitWhileLocked: (commit) => withLockGuard(commit, (guarded) => commitWhileLocked(guarded)),
   clear: () => clearUnlockedIdentity(),
   subscribe: onUnlockedIdentityChanged,
   announceContactsChanged: () => announceContactsChanged(),

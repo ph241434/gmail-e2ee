@@ -205,6 +205,9 @@ form.addEventListener("submit", async (event) => {
   try {
     const emails = parseAddressList(recipients);
     if (emails.length === 0) throw new Error("Add at least one recipient.");
+    // The page can open this panel, fill in a recipient and lure one click to the button. Without
+    // text there is nothing the user meant to sign.
+    if (!text.trim()) throw new Error("Write a message first.");
     identity = await loadUnlockedIdentity();
     if (!identity || !isSameWriter(identity)) {
       await renderLockState();

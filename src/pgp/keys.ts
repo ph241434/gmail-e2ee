@@ -133,9 +133,19 @@ function requireUsable(parsed: ParsedPublicKey): ParsedPublicKey {
   return parsed;
 }
 
+/**
+ * Without a date, every revocation that carries the owner's valid signature counts, also one from
+ * a computer whose clock is ahead. Waiting for its date would leave the key trusted until then,
+ * and nothing would look again. The typings require a date.
+ */
+const ANY_DATE = null as unknown as Date;
+
+function isKeyRevoked(key: openpgp.Key): Promise<boolean> {
+  return key.isRevoked(undefined, undefined, ANY_DATE, fullConfig());
+}
+
 async function checkValidity(key: openpgp.PublicKey): Promise<KeyValidity> {
-  // Counts only revocations that carry the owner's valid signature.
-  if (await key.isRevoked(undefined, undefined, new Date(), fullConfig())) return "revoked";
+  if (await isKeyRevoked(key)) return "revoked";
   try {
     await key.verifyPrimaryKey(undefined, undefined, fullConfig());
   } catch {
@@ -240,7 +250,7 @@ export async function readRevocation(armored: string, savedKeys: string[] = []):
     // A certificate is a bare signature, not a key.
   }
   if (key) {
-    if (key.isPrivate() || !await key.isRevoked(undefined, undefined, new Date(), fullConfig())) return undefined;
+    if (key.isPrivate() || !await isKeyRevoked(key)) return undefined;
     key = await withOwnSubkeys(key);
     const fingerprint = normalizeFingerprint(key.getFingerprint());
     const match = saved.find((candidate) => normalizeFingerprint(candidate.getFingerprint()) === fingerprint);
@@ -249,7 +259,7 @@ export async function readRevocation(armored: string, savedKeys: string[] = []):
   for (const candidate of saved) {
     try {
       const { publicKey } = await openpgp.revokeKey({
-        key: candidate as unknown as openpgp.PrivateKey, revocationCertificate: armored.trim(), format: "object", config: OPENPGP_CONFIG
+        key: candidate as unknown as openpgp.PrivateKey, revocationCertificate: armored.trim(), date: ANY_DATE, format: "object", config: OPENPGP_CONFIG
       });
       return { fingerprint: normalizeFingerprint(publicKey.getFingerprint()), updatedKey: publicKey.armor(fullConfig()) };
     } catch {

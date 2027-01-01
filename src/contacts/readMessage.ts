@@ -3,7 +3,7 @@ import { normalizeFingerprint, parseRetiredPublicKey } from "../pgp/keys";
 import { decryptMessage, getMessageDigest, MessageDecryptionError } from "../pgp/message";
 import type { VerifiedMessage } from "../storage/contactStorage";
 import type { Contact } from "./contact";
-import { describePerson, describeSigner, isCurrentSigner, type TrustedSigner } from "./signers";
+import { describePerson, describeSigner, isCurrentSigner, ownSigners, type TrustedSigner } from "./signers";
 
 // The trust policy for reading. A message signed with a key in use now is accepted. One signed
 // only with a replaced key is refused, because whoever got hold of that key can still sign with
@@ -16,6 +16,7 @@ export interface MessageHistory {
   listReadable(): Promise<{ contacts: Contact[] }>;
   rememberVerifiedMessage(message: VerifiedMessage): Promise<boolean>;
   isVerifiedMessage(message: VerifiedMessage): Promise<boolean>;
+  isRevoked(fingerprint: string): Promise<boolean>;
 }
 
 export interface ReadMessage {
@@ -67,7 +68,7 @@ export async function readMessage({ armored, identity, signers, history, remembe
       isKnown: async (fingerprint) => (await recorded(fingerprint)).length > 0
     });
   } catch (error) {
-    throw await explainOldKey(error, signers, history);
+    throw await explainOldKey(error, signers, history, identity);
   }
 
   const { text, signerFingerprint } = decrypted;
@@ -123,7 +124,9 @@ export async function findReplacedKeyOwners(
 }
 
 /** Turns a refusal that involves a key no longer in use into a warning that says whose it was and what to do. */
-async function explainOldKey(error: unknown, signers: TrustedSigner[], history: MessageHistory): Promise<unknown> {
+async function explainOldKey(
+  error: unknown, signers: TrustedSigner[], history: MessageHistory, identity: UnlockedIdentity
+): Promise<unknown> {
   if (!(error instanceof MessageDecryptionError)) return error;
   const { reason, signerKeyIds } = error;
   const named = signers.filter(({ key }) => key.getKeyIDs().some((id) => signerKeyIds.includes(id.toHex().toUpperCase())));
@@ -149,6 +152,17 @@ async function explainOldKey(error: unknown, signers: TrustedSigner[], history: 
     }
     owners = signed;
   } else if (reason === "unknown-signer") {
+    // The user's own revoked key is not among the signers. Advising to verify it would be wrong too.
+    for (const { key, fingerprint, kind } of ownSigners(identity)) {
+      if (!key.getKeyIDs().some((id) => signerKeyIds.includes(id.toHex().toUpperCase()))) continue;
+      if (!await history.isRevoked(fingerprint).catch(() => false)) continue;
+      return new MessageDecryptionError(
+        "Security warning: this message is signed with a key of yours that was revoked. Someone else may have that key, so the message is not shown. " +
+        (kind === "own"
+          ? "Rotate your key in the key manager. If you wrote the message, send it again afterwards."
+          : "If you wrote the message, send it again so that it is signed with your current key."),
+        kind === "own" ? "outdated-key" : "replaced-key", signerKeyIds);
+    }
     // A replaced key that was never verified, or no longer is. Advising to verify it would be wrong.
     owners = await findReplacedKeyOwners(history, async (_fingerprint, keyIds) =>
       (await keyIds()).some((id) => signerKeyIds.includes(id))).catch(() => []);

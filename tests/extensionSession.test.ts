@@ -165,6 +165,36 @@ describe("extension session storage", () => {
     await expect(readUnlockedFingerprint(area)).resolves.toBeUndefined();
   });
 
+  test("an unlock that seems to lie in the future counts as expired", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    await saveUnlockedIdentity(identity, area);
+    const stored = area.data[SESSION_KEY] as { unlockedAt: number };
+    // Clocks are corrected by a few seconds all the time; that alone locks nothing.
+    stored.unlockedAt = Date.now() + 30_000;
+    await expect(readUnlockedFingerprint(area)).resolves.toBeDefined();
+    stored.unlockedAt = Date.now() + 120_000;
+    await expect(readUnlockedFingerprint(area)).resolves.toBeUndefined();
+    expect(SESSION_KEY in area.data).toBe(false);
+  });
+
+  test("removing an expired identity leaves one that was unlocked meanwhile", async () => {
+    const { identity } = await createIdentityVault({ name: "Pavel", email: "pavel@example.test" }, PASSPHRASE);
+    await saveUnlockedIdentity(identity, area);
+    (area.data[SESSION_KEY] as { unlockedAt: number }).unlockedAt = 0;
+    let reads = 0;
+    const unlockedMeanwhile: SessionArea = {
+      ...area,
+      get: async (key) => {
+        const answer = await area.get(key);
+        // Right after the expired identity was read, and before it is removed.
+        if (key === SESSION_KEY && ++reads === 1) await saveUnlockedIdentity(identity, area);
+        return answer;
+      }
+    };
+    await expect(readUnlockedFingerprint(unlockedMeanwhile)).resolves.toBeUndefined();
+    await expect(readUnlockedFingerprint(area)).resolves.toBe(identity.publicKey.fingerprint);
+  });
+
   test("a change to the session is told apart as a lock, another identity, or the same one again", async () => {
     const [first, second] = await Promise.all(["a@example.test", "b@example.test"].map((email) =>
       createIdentityVault({ name: "Pavel", email }, PASSPHRASE)));

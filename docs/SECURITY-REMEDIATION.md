@@ -1,6 +1,6 @@
 # Security Remediation Report (Phase 5)
 
-Date: 23 December 2026, updated 24 to 26 December. Branch: `feature/security-hardening`, based on `ef9cdbc`.
+Date: 23 December 2026, updated 24 to 26 December and on 1 January 2027. Branch: `feature/security-hardening`, based on `ef9cdbc`.
 
 This report covers two reviews, a follow-up, and part of an adversarial review. The first is the external Astra review of commit `264a56a`, plus gaps found while checking the code against the Phase 5 requirements. The second is an independent review of those fixes, at commit `aa7bdfc`. All were used as lists of leads: each finding was checked against the code before anything was changed.
 
@@ -10,7 +10,7 @@ This report covers two reviews, a follow-up, and part of an adversarial review. 
 
 **Follow-up review:** on 25 December, at commit `e9c076a`, it confirmed those fixes and the replaced-key policy in the cases that the tests cover. It says itself that it did not try to get around them, so it does not replace such a review. Its 2 medium and 1 low findings were real and are fixed; see [Findings from the follow-up review](#findings-from-the-follow-up-review).
 
-**Adversarial review:** also at commit `e9c076a`, it tried to get around the protections. It found one high problem, which is fixed: a gap in the replaced-key policy, see [Backdated messages](#backdated-messages). It also reported 4 medium and 11 low findings. The medium ones are fixed, see [Hidden recipients and the unlock window](#hidden-recipients-and-the-unlock-window), [Altered copies of a contact's key](#altered-copies-of-a-contacts-key) and [What a panel's height gives away](#what-a-panels-height-gives-away). Of the low ones, 1 is fixed and 2 are fixed in part. **The other 8 low findings are still open** and are not covered in this report yet.
+**Adversarial review:** also at commit `e9c076a`, it tried to get around the protections. It found one high problem, which is fixed: a gap in the replaced-key policy, see [Backdated messages](#backdated-messages). It also reported 4 medium and 11 low findings. The medium ones are fixed, see [Hidden recipients and the unlock window](#hidden-recipients-and-the-unlock-window), [Altered copies of a contact's key](#altered-copies-of-a-contacts-key) and [What a panel's height gives away](#what-a-panels-height-gives-away). The low ones are fixed too, apart from two small gaps that are listed there, see [The low findings of the adversarial review](#the-low-findings-of-the-adversarial-review).
 
 ## Findings from the first review
 
@@ -246,6 +246,26 @@ A medium finding of the adversarial review, fixed on 26 December 2026.
 
 **What remains.** The page still learns roughly how long a message is, and that an attempt to encrypt was refused.
 
+## The low findings of the adversarial review
+
+Checked again on 1 January 2027 against the code as it was then. Two were fixed by earlier work: a contact who makes another contact's mail unreadable (see [Altered copies of a contact's key](#altered-copies-of-a-contacts-key)), and a withdrawn address that was forgotten with its contact (see [Contacts in backups](#contacts-in-backups)). The rest were still there, in whole or in part, and were fixed that day.
+
+| Finding | Fix | Where |
+| --- | --- | --- |
+| The reader kept showing "verified contact" if the notice of a withdrawn verification was lost | It compares the saved contacts right before it shows a text, and every 30 seconds after that. If anything changed, it starts over | `viewer.ts` |
+| The page could send a panel to another address through the frame's window, and nothing noticed | The panel's last act is to say that it is being replaced. It is then given up like any other blocked panel | `frame.ts`, `gmail.ts` |
+| A tab of the plain web page that missed a key rotation went on using the replaced key, and recorded mail signed with it | The key manager compares its key with the saved vault before and after each use. If they differ, it locks and discards the result | `main.ts` |
+| A recorded revocation did not count for the user's own key | That key no longer vouches for any message, and nothing is sent until it is rotated. Both are explained | `signers.ts`, `recipients.ts`, `readMessage.ts` |
+| A revocation dated slightly in the future was not recorded | A revocation of a whole key counts whatever its date, if the key's owner signed it | `keys.ts` |
+| If the window that changed the passphrase closed between saving and locking, other windows stayed unlocked | The background worker stands by during those two steps, and locks if the window goes away | `background.ts`, `session.ts` |
+| The design said that the page cannot read keystrokes, but it can take the focus and catch some | The [design](EXTENSION-DESIGN.md#known-limits) now says so | |
+| One misled click made the user sign an empty message | The compose panel refuses to encrypt a message without text | `compose.ts` |
+| Six protections had no test | Each has one | `tests/extensionBoundary.test.ts`, `tests/extensionSession.test.ts` |
+
+**What remains.** Two small gaps, as numbers 11 and 12 under [Remaining risks](#remaining-risks).
+
+**Tests.** 11 unit tests and 8 browser tests are new. The browser tests were run against the old code: 6 in full, and all failed. The other two, for a compose panel and a reader sent elsewhere through the window, failed while the page ignored the new message. 14 parts of the fixes and protections were taken out one at a time, and each time a unit test failed. The full browser suite is left to CI.
+
 ## Contacts in backups
 
 Added on 26 December 2026. Until then a backup held only the vault, so losing the browser profile lost every contact, verification and recorded revocation.
@@ -388,3 +408,5 @@ The screenshots do not show the old passphrase being refused after the change, o
 8. **History is limited.** Only the latest 20 key changes of each contact are kept.
 9. **The key manager still relies on the notice for the last few milliseconds.** A verification withdrawn in another window in that moment may not stop encrypted text from appearing in the key manager. It is not placed in an email from there; the user would have to copy it.
 10. **A hostile Gmail page can cover or imitate what the user sees.** It cannot read the panels, but it can draw over them, including over the list of recipients, and it can open a window that looks like the unlock window. A real unlock window never shows a `mail.google.com` address.
+11. **A withdrawn address can still count in another contact's history.** If one key was used by two contacts, and its owner withdraws an address, that is applied to the contact it was loaded for. Mail from the other contact that was already read under the withdrawn address still opens as an earlier message. New mail does not.
+12. **A revoked subkey or withdrawn address counts only from its own date.** If its owner's clock is ahead, that can be some minutes late. A revocation of the whole key counts at once.

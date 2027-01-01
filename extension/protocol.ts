@@ -25,10 +25,13 @@ export interface EncryptedMessage { type: "gmail-e2ee:encrypted"; frameId: strin
 /** Compose frame to page: the user closed the editor without encrypting. */
 export interface CancelMessage { type: "gmail-e2ee:cancel"; frameId: string }
 
+/** Frame to page: this frame's page is going away, because something has sent the frame to another one. */
+export interface LeavingMessage { type: "gmail-e2ee:leaving"; frameId: string }
+
 /** Page to compose frame: Gmail's editor did not take the encrypted text, so nothing may be discarded. */
 export interface InsertFailedMessage { type: "gmail-e2ee:insert-failed"; frameId: string; attempt: number }
 
-export type FrameToPageMessage = ReadyMessage | ResizeMessage | EncryptedMessage | CancelMessage;
+export type FrameToPageMessage = ReadyMessage | ResizeMessage | EncryptedMessage | CancelMessage | LeavingMessage;
 export type PageToFrameMessage = ShowMessage | ComposeMessage | InsertFailedMessage;
 
 export function newFrameId(): string {
@@ -72,6 +75,7 @@ export function parseFrameMessage(data: unknown): FrameToPageMessage | undefined
   switch (data.type) {
     case "gmail-e2ee:ready":
     case "gmail-e2ee:cancel":
+    case "gmail-e2ee:leaving":
       return { type: data.type, frameId };
     case "gmail-e2ee:resize":
       return typeof data.height === "number" && Number.isFinite(data.height)
