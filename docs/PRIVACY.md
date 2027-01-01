@@ -1,6 +1,6 @@
 # Privacy policy for Gmail E2EE
 
-Last updated: December 31, 2026
+Last updated: January 1, 2027
 
 **Gmail E2EE sends no data to its developer or to anyone else.** It has no server, no account, no analytics, no advertising and no error reporting. Everything it handles stays in your browser, except what you yourself send, copy or download.
 
@@ -11,6 +11,8 @@ Last updated: December 31, 2026
 | Your name and email address | To label your key, so others know whose it is | In this browser, unencrypted, as part of your public key |
 | Your private keys, including earlier ones | To decrypt and sign | In this browser, encrypted with your passphrase. While unlocked, also unencrypted in Chrome's memory-only session storage, until you lock it, 60 minutes pass or Chrome closes |
 | Your passphrase | To unlock your keys | Never stored |
+| A second encrypted copy of your private keys, only if you turn on the recovery code | To let you set a new passphrase if you forget yours | In this browser, with your public key and the date. It opens only with the recovery code, and is deleted when you turn recovery off or delete your identity |
+| Your recovery code | To open that copy | Never stored. It is shown once, for you to write down |
 | Your contacts' names, email addresses and public keys, with their verification and history | To encrypt to the right person and check who signed a message | In this browser, unencrypted |
 | Fingerprints (hashes) of encrypted messages you have read | To recognize them if the sender's key is later replaced | In this browser. They contain no message text |
 | Text you write or decrypt | To encrypt it, or to show it to you | Only in memory, while it is on screen |
@@ -24,7 +26,7 @@ The extension runs only on `https://mail.google.com`. There it looks for encrypt
 ## What leaves your browser
 
 - **Mail you send.** Gmail receives the encrypted text you insert. Google and the mail services involved can still see the sender, the recipients, the time, the size, the **subject line** and any **attachments**, none of which this extension encrypts. Google's own privacy policy covers those.
-- **Files you download**, such as a backup or an exported key. They are encrypted with a passphrase. You decide where they go.
+- **Files you download**, such as a backup, an exported key or a recovery file. The private keys in them are encrypted with a passphrase, or with your recovery code. A recovery file, and a copy of a locked vault, show your name, email address and public key to anyone who has the file. You decide where they go.
 - **What you copy**, such as your public key, goes to the clipboard.
 
 ## Sharing and use

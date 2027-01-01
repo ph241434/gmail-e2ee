@@ -28,8 +28,6 @@ async function openManager(context: BrowserContext, extensionId: string): Promis
   const page = context.pages().find((open) => open.url() === url) ?? await context.newPage();
   if (page.url() !== url) await page.goto(url);
   await expect(page.locator("#app")).toHaveAttribute("aria-busy", "false");
-  // Open every section, so that the test does not depend on which of them start closed.
-  await page.locator("details").evaluateAll((all) => { for (const details of all) (details as HTMLDetailsElement).open = true; });
   return page;
 }
 

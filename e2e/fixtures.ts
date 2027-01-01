@@ -90,7 +90,7 @@ export async function openSetting(manager: Page, id: string): Promise<void> {
     await goHome(manager);
     await manager.locator("#go-to-settings").click();
   }
-  await manager.locator(`.setting:has(#${id}) > summary`).click();
+  if (!await target.isVisible()) await manager.locator(`.setting:has(#${id}) > summary`).click();
   await expect(target).toBeVisible();
 }
 
