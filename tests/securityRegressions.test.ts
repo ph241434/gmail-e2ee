@@ -62,13 +62,17 @@ describe("expired keys", () => {
 
     const unlocked = await unlockIdentityVault(imported.vault, PASSPHRASE);
     expect(unlocked.publicKey.validity).toBe("expired");
-    await expect(decryptMessage(mail, unlocked.privateKey, [own])).resolves.toMatchObject({ text: "before expiry" });
+    // It decrypts as before. Who signed is another matter: an expired key, also the user's own,
+    // vouches only for a message on record (see outdatedKeys.test.ts).
+    const onRecord = { keys: [], isKnown: async () => true };
+    await expect(decryptMessage(mail, unlocked.privateKey, [own], onRecord)).resolves.toMatchObject({ text: "before expiry" });
+    await expect(decryptMessage(mail, unlocked.privateKey, [own])).rejects.toMatchObject({ reason: "outdated-key" });
     await expect(encryptMessage("after expiry", [own], unlocked.privateKey)).rejects.toThrow("expired");
     expect((await restoreIdentityBackup(backup, PASSPHRASE)).identity.publicKey.validity).toBe("expired");
 
     const rotated = await rotateIdentityVault(imported.vault, PASSPHRASE);
     expect(rotated.identity.publicKey.validity).toBe("valid");
-    await expect(decryptMessage(mail, getDecryptionKeys(rotated.identity), [own])).resolves.toMatchObject({ text: "before expiry" });
+    await expect(decryptMessage(mail, getDecryptionKeys(rotated.identity), [own], onRecord)).resolves.toMatchObject({ text: "before expiry" });
   });
 
   test("one expired contact blocks nobody else, and can be replaced or deleted", async () => {
@@ -76,14 +80,18 @@ describe("expired keys", () => {
     const [carolKey, bob, replacement, me] = await Promise.all([
       expiringKey(ALICE), generateIdentityKey(BOB), generateIdentityKey(ALICE), createTemporaryIdentity(BOB)
     ]);
-    const old = await encryptMessage("signed while valid", [me.publicKey.key], carolKey);
+    const [old, fromBob] = await Promise.all([carolKey, bob].map((key) => encryptMessage("signed while valid", [me.publicKey.key], key)));
     await verifiedContact(store, BOB, bob);
     let contact = await verifiedContact(store, ALICE, carolKey);
     afterExpiry();
 
     expect(await store.list()).toHaveLength(2);
     const signers = await listTrustedSigners(store, me);
-    await expect(decryptMessage(old, me.privateKey, signers.map((signer) => signer.key))).resolves.toMatchObject({ text: "signed while valid" });
+    const keys = signers.map((signer) => signer.key);
+    await expect(decryptMessage(fromBob, me.privateKey, keys)).resolves.toMatchObject({ text: "signed while valid" });
+    // The expired contact's own mail is still recognised, and opens if it is on record.
+    await expect(decryptMessage(old, me.privateKey, keys, { keys: [], isKnown: async () => true })).resolves.toMatchObject({ current: false });
+    await expect(decryptMessage(old, me.privateKey, keys)).rejects.toMatchObject({ reason: "outdated-key" });
     const { ready, problems } = await resolveRecipients(store, [BOB.email, ALICE.email]);
     expect(ready.map((recipient) => recipient.email)).toEqual([BOB.email]);
     expect(problems).toEqual([{ email: ALICE.email, reason: "key-expired" }]);
@@ -98,7 +106,7 @@ describe("expired keys", () => {
 });
 
 describe("mail signed with an expired key", () => {
-  test("is shown with a caution, unless this browser read it before the key expired", async () => {
+  test("is refused, unless this browser read it before the key expired", async () => {
     const store = newStore();
     const [alice, me] = await Promise.all([expiringKey(ALICE), createTemporaryIdentity(BOB)]);
     await verifiedContact(store, ALICE, alice);
@@ -106,12 +114,12 @@ describe("mail signed with an expired key", () => {
     const read = async (armored: string) => readMessage({
       armored, identity: me, signers: await listTrustedSigners(store, me), history: store, remember: true
     });
-    expect(await read(seen)).not.toHaveProperty("caution");
+    expect(await read(seen)).toMatchObject({ text: "seen", current: true });
     afterExpiry();
-    expect(await read(seen)).not.toHaveProperty("caution");
-    // Reading it again does not make it any older.
+    expect(await read(seen)).toMatchObject({ text: "seen", current: false });
+    // Trying again does not put it on record.
     for (let times = 0; times < 2; times += 1) {
-      expect(await read(unseen)).toMatchObject({ text: "unseen", caution: expect.stringContaining("has expired") });
+      await expect(read(unseen)).rejects.toMatchObject({ reason: "outdated-key" });
     }
   });
 });

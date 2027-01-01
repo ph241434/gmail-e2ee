@@ -60,7 +60,7 @@ Chrome gives each copy of an extension its own separate storage. A copy you buil
 
 Your recovery code does not move either. If you use one, create a new code in the new copy.
 
-The last thing that stays behind is the record of which messages you have already read. It matters only for mail signed with a key that has since been replaced. The new copy refuses such messages, even if the old one still opened them.
+The last thing that stays behind is the record of which messages you have already read. It matters only for mail signed with a key that has since been replaced or is no longer valid. The new copy refuses such messages, even if the old one still opened them.
 
 ## Uninstall
 

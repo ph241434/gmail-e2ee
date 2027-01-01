@@ -23,14 +23,12 @@ export interface TrustedSigner {
   /** Empty when it was not recorded whom an earlier key was verified for. */
   email: string;
   kind: SignerKind;
-  /** True for a key in use that has expired. It vouches for mail from before then, but cannot show when that was. */
-  expired?: boolean;
   /** The saved contact this comes from, and when the user verified the key for them. Absent for the user's own keys. */
   contactId?: string;
   verifiedAt?: string;
 }
 
-/** True for a key in use now. A replaced key is never trusted for a message not seen before. */
+/** True for a key that has not been replaced. It may still have expired, which decryptMessage checks. */
 export function isCurrentSigner({ kind }: TrustedSigner): boolean {
   return kind !== "own-previous" && kind !== "contact-previous";
 }
@@ -41,13 +39,11 @@ export function isSameSigner(left: TrustedSigner, right: TrustedSigner): boolean
     left.contactId === right.contactId && left.verifiedAt === right.verifiedAt;
 }
 
-const expiry = ({ validity }: { validity: string }) => validity === "expired" ? { expired: true } : {};
-
 /** The user's own current key and retired keys, for reading mail they sent. Retired ones count as replaced. */
 export function ownSigners(identity: UnlockedIdentity): TrustedSigner[] {
   const { name, email } = identity.publicKey.primaryUser;
   return [
-    { key: identity.publicKey.key, fingerprint: identity.publicKey.fingerprint, name, email, kind: "own", ...expiry(identity.publicKey) },
+    { key: identity.publicKey.key, fingerprint: identity.publicKey.fingerprint, name, email, kind: "own" },
     ...identity.retiredKeys.map((key): TrustedSigner => ({
       key: key.toPublic(), fingerprint: normalizeFingerprint(key.getFingerprint()), name, email, kind: "own-previous"
     }))
@@ -63,11 +59,11 @@ export async function contactSigners(contact: Contact): Promise<TrustedSigner[]>
   const signers: TrustedSigner[] = [];
   const { name, email } = contact;
   if (isVerifiedContactKey(contact, contact.key.fingerprint)) {
-    // An expired key still vouches for mail it signed while it was valid, with a caution; a revoked one does not.
+    // An expired key still vouches for mail already on record, see readMessage.ts; a revoked one for none.
     const current = await inspectContactKey(contact.key.publicKeyArmored);
     if (current.validity !== "revoked") {
       signers.push({
-        key: current.key, fingerprint: current.fingerprint, name, email, kind: "contact", ...expiry(current),
+        key: current.key, fingerprint: current.fingerprint, name, email, kind: "contact",
         contactId: contact.id, verifiedAt: contact.key.verifiedAt!
       });
     }

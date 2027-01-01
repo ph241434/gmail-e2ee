@@ -21,6 +21,8 @@ const status = element<HTMLParagraphElement>("compose-status");
 const unlockButton = element<HTMLButtonElement>("compose-unlock");
 const form = element<HTMLFormElement>("compose-form");
 const recipientsInput = element<HTMLInputElement>("compose-recipients");
+const recipientList = element<HTMLParagraphElement>("compose-recipient-list");
+const recipientCount = element<HTMLSpanElement>("compose-recipient-count");
 const textInput = element<HTMLTextAreaElement>("compose-text");
 const problems = element<HTMLUListElement>("compose-problems");
 const encryptButton = element<HTMLButtonElement>("compose-encrypt");
@@ -54,6 +56,26 @@ function setBusy(value: boolean): void {
   encryptButton.disabled = value;
   textInput.readOnly = value;
   recipientsInput.readOnly = value;
+}
+
+/**
+ * Lists everyone the message would be encrypted to, as the app understands the field. The
+ * field shows only what fits on one line, and what it holds may have come from the page.
+ */
+function showRecipients(): void {
+  let emails: string[] = [];
+  try {
+    emails = parseAddressList(recipientsInput.value);
+  } catch {
+    // Nothing is encrypted until this is corrected, and trying to says what is wrong.
+  }
+  recipientList.textContent = emails.length ? `Goes to ${emails.join(", ")}` : "";
+  recipientCount.textContent = emails.length ? `${emails.length} recipient${emails.length === 1 ? "" : "s"}` : "";
+}
+
+function setRecipients(value: string): void {
+  recipientsInput.value = value;
+  showRecipients();
 }
 
 /** True for the identity the text was written under, including after that identity rotated its key. */
@@ -123,7 +145,7 @@ async function renderLockState(): Promise<void> {
     const hadText = textInput.value !== "";
     textInput.value = "";
     // Whom the other identity was writing to is theirs too.
-    recipientsInput.value = "";
+    setRecipients("");
     acceptsSuggestion = false;
     invalidateResult();
     showProblems(hadText ? [`The message written as ${writingAs!.email} was cleared because a different identity was unlocked.`] : []);
@@ -254,6 +276,7 @@ copyButton.addEventListener("click", async () => {
 textInput.addEventListener("input", invalidateResult);
 recipientsInput.addEventListener("input", () => {
   acceptsSuggestion = false;
+  showRecipients();
   invalidateResult();
 });
 
@@ -274,9 +297,14 @@ onPageMessage((message) => {
   // Addresses read from the Gmail page are a starting point the user can correct.
   if (!acceptsSuggestion) return;
   acceptsSuggestion = false;
-  recipientsInput.value = message.recipients.join(", ");
+  setRecipients(message.recipients.join(", "));
 });
 
 void renderLockState();
-reportHeight();
+// The page sees the panel's height and sets its width, so it could tell from the lines the list
+// takes which addresses the user typed. The height therefore always leaves room for two lines.
+// A longer list makes the panel scroll.
+const LIST_ROOM = 36;
+reportHeight(() => form.hidden ? undefined
+  : Math.ceil(document.body.getBoundingClientRect().height - recipientList.getBoundingClientRect().height) + LIST_ROOM);
 postToPage({ type: "gmail-e2ee:ready", frameId });

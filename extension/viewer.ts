@@ -52,6 +52,7 @@ function explain(error: unknown): string {
       return `Signed with a key you have not verified (key ID ${error.signerKeyIds.join(", ") || "unknown"}). ` +
         "Save and verify the sender in the key manager to read it.";
     case "replaced-key": return "Not shown: signed with a key that has been replaced.";
+    case "outdated-key": return "Not shown: signed with a key that is no longer valid.";
   }
 }
 
@@ -81,13 +82,13 @@ async function render(): Promise<void> {
     show({
       status: message.current ? `Decrypted. ${message.description}` : `Earlier message. ${message.description}`,
       // Only a key in use now earns the look of a verified message.
-      mode: message.current && !message.caution ? "ok" : "info",
-      text: message.text || "(empty message)", warning: [message.caution, mismatch].filter(Boolean).join(" ") || undefined
+      mode: message.current ? "ok" : "info",
+      text: message.text || "(empty message)", warning: mismatch
     });
   } catch (error) {
     if (current !== renderCount) return;
-    const replacedKey = error instanceof MessageDecryptionError && error.reason === "replaced-key";
-    show({ status: explain(error), mode: "error", warning: replacedKey ? error.message : undefined });
+    const oldKey = error instanceof MessageDecryptionError && (error.reason === "replaced-key" || error.reason === "outdated-key");
+    show({ status: explain(error), mode: "error", warning: oldKey ? error.message : undefined });
   } finally {
     releaseIdentity(identity);
   }

@@ -476,7 +476,7 @@ export class ContactStore {
   }
 
   /**
-   * True if this exact message was recorded, and the decision it was recorded under still stands
+   * True if this exact message was recorded, and the decision it was recorded under still stands,
    * or stood until the key was replaced. A key since revoked, withdrawn or forgotten vouches for nothing.
    */
   async isVerifiedMessage(message: VerifiedMessage): Promise<boolean> {

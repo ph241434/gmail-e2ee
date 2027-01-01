@@ -1,6 +1,6 @@
 import * as openpgp from "openpgp";
 import { bytesToBase64, toUint8Array } from "../crypto/encoding";
-import { inspectPublicKey, normalizeFingerprint, OPENPGP_CONFIG } from "./keys";
+import { canSignNow, inspectPublicKey, normalizeFingerprint, OPENPGP_CONFIG } from "./keys";
 
 export class MessageEncryptionError extends Error {
   constructor(message: string) {
@@ -16,6 +16,7 @@ export type DecryptFailureReason =
   | "unsigned"        // decrypted, but carries no signature
   | "unknown-signer"  // signed by a key that is not among the expected signers
   | "replaced-key"    // signed only by a key that has been replaced, and not known from before that
+  | "outdated-key"    // signed only by an expected signer's key that is no longer valid, and not known from before that
   | "bad-signature";  // names an expected signer, but the signature does not verify
 
 export class MessageDecryptionError extends Error {
@@ -33,7 +34,10 @@ export class MessageDecryptionError extends Error {
 /** Keys that have been replaced. They vouch only for messages that `isKnown` recognises, never for a new one. */
 export interface ReplacedSigners {
   keys: openpgp.PublicKey[];
-  /** Asked only after the signature by this replaced key has been verified. */
+  /**
+   * Asked about a message signed with a replaced key, or with an expected signer's key that is
+   * no longer valid, and only after that signature has been verified.
+   */
   isKnown(signerFingerprint: string): Promise<boolean>;
 }
 
@@ -41,6 +45,8 @@ export interface DecryptedMessage {
   text: string;
   /** Primary-key fingerprint of the verified signer. */
   signerFingerprint: string;
+  /** False if the key that signed is not in use any more, and only `isKnown` vouches for the message. */
+  current: boolean;
 }
 
 /**
@@ -77,8 +83,9 @@ export async function encryptMessage(
  * Plaintext is never returned unless the signature verified. `recipient` may list
  * several keys (the current key and retired ones); whichever the message names is used.
  *
- * A message signed only by one of the `replaced` keys is refused unless it is already known.
- * The date in a signature is chosen by whoever holds the key, so it is never considered.
+ * A message signed only by one of the `replaced` keys is refused unless it is already known. So
+ * is one signed by an expected signer's key or subkey that has expired or been withdrawn since.
+ * The date in a signature is chosen by whoever holds the key, so it never makes one acceptable.
  */
 export async function decryptMessage(
   armoredMessage: string,
@@ -87,7 +94,9 @@ export async function decryptMessage(
   replaced: ReplacedSigners = { keys: [], isKnown: async () => false }
 ): Promise<DecryptedMessage> {
   // Current keys come first, here and in OpenPGP.js, which uses the first key a signature names.
-  const signers = [...expectedSigners, ...replaced.keys];
+  // These are copies: judging a key by one date marks it, which can change the answer for another.
+  const signers = await Promise.all([...expectedSigners, ...replaced.keys].map((key) =>
+    openpgp.readKey({ binaryKey: key.write(), config: OPENPGP_CONFIG })));
   type Result = Awaited<ReturnType<typeof openpgp.decrypt<string>>>;
   // Signatures are checked below rather than with expectSigned, so a failure can say
   // why. The decrypted text stays inside this function unless a signature verifies.
@@ -108,12 +117,11 @@ export async function decryptMessage(
     throw new MessageDecryptionError("The message is not signed, so its sender cannot be confirmed.", "unsigned");
   }
   let namesExpectedSigner = false;
-  const signedByReplaced: string[] = [];
+  const notInUse: { signerFingerprint: string; reason: DecryptFailureReason }[] = [];
   for (const [index, signature] of result.signatures.entries()) {
     const candidates = signers.filter((key) => key.getKeys(signature.keyID).length > 0);
     if (!candidates.length) continue;
     namesExpectedSigner = true;
-    let signer: openpgp.PublicKey | undefined;
     for (const candidate of candidates) {
       try {
         // More than one key can carry the same ID. OpenPGP.js tried only the first, so ask about each of the others.
@@ -121,22 +129,23 @@ export async function decryptMessage(
           ? signature
           : (await decryptWith(await readArmoredMessage(armoredMessage), [candidate])).signatures[index];
         await checked.verified;
-        signer = candidate;
-        break;
       } catch {
-        // Not this one.
+        continue;
       }
+      const signerFingerprint = normalizeFingerprint(candidate.getFingerprint());
+      const isReplaced = signers.indexOf(candidate) >= expectedSigners.length;
+      if (!isReplaced && await canSignNow(candidate, signature.keyID)) return { text: result.data, signerFingerprint, current: true };
+      notInUse.push({ signerFingerprint, reason: isReplaced ? "replaced-key" : "outdated-key" });
     }
-    if (!signer) continue;
-    const signerFingerprint = normalizeFingerprint(signer.getFingerprint());
-    if (expectedSigners.includes(signer)) return { text: result.data, signerFingerprint };
-    signedByReplaced.push(signerFingerprint);
   }
-  for (const signerFingerprint of signedByReplaced) {
-    if (await replaced.isKnown(signerFingerprint)) return { text: result.data, signerFingerprint };
+  for (const { signerFingerprint } of notInUse) {
+    if (await replaced.isKnown(signerFingerprint)) return { text: result.data, signerFingerprint, current: false };
   }
   const signerKeyIds = result.signatures.map((signature) => signature.keyID.toHex().toUpperCase());
-  if (signedByReplaced.length) {
+  if (notInUse.some(({ reason }) => reason === "outdated-key")) {
+    throw new MessageDecryptionError("The message is signed only with a key that is no longer valid.", "outdated-key", signerKeyIds);
+  }
+  if (notInUse.length) {
     throw new MessageDecryptionError("The message is signed only with a key that has been replaced.", "replaced-key", signerKeyIds);
   }
   throw namesExpectedSigner

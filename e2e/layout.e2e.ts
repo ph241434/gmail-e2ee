@@ -314,3 +314,39 @@ test("the reader panel keeps its height when its width changes, and scrolls inst
   const scrolls = await viewerFrame(mail).locator("html").evaluate((page) => page.scrollHeight > page.clientHeight);
   expect(scrolls).toBe(true);
 });
+
+// The panel's sizes in Gmail's normal compose window, measured on 27 December 2026 with two
+// recipients: while Gmail's own To field is unfolded, and once it has folded to one line.
+for (const { when, width, height, text } of [
+  { when: "unfolded", width: 477, height: 175, text: 32 }, { when: "folded", width: 492, height: 233, text: 72 }
+]) {
+  test(`with Gmail's To field ${when}, the message box and the number of recipients are in view`, async ({ context, extensionId }) => {
+    await createIdentity(context, extensionId, "Pavel Test", OWN);
+    const mail = await openMail(context, OWN, [OWN, "grace.hopper@example.test"]);
+    await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
+    const frame = composeFrame(mail);
+    await expect(frame.locator("#compose-recipient-count")).toHaveText("2 recipients");
+    await expect.poll(() => mail.evaluate(([width, height]) => {
+      const area = document.querySelector<HTMLElement>(".message-area")!;
+      const panel = area.querySelector('[data-gmail-e2ee="compose"] iframe')!.getBoundingClientRect();
+      const size = area.getBoundingClientRect();
+      area.style.width = `${size.width + width - panel.width}px`;
+      area.style.height = `${size.height + height - panel.height}px`;
+      window.dispatchEvent(new Event("resize"));
+      return [Math.round(panel.width), Math.round(panel.height)];
+    }, [width, height])).toEqual([width, height]);
+    const seen = await frame.locator("body").evaluate(() => {
+      const box = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+      const middle = ({ top, bottom }: DOMRect) => (top + bottom) / 2;
+      const actions = document.querySelector(".compose-actions")!.getBoundingClientRect();
+      return {
+        countBesideButtons: Math.abs(middle(box("compose-recipient-count")) - middle(box("compose-encrypt"))) < 4,
+        buttonsInOneRow: box("compose-encrypt").top === box("compose-cancel").top,
+        textInView: Math.min(box("compose-text").bottom, actions.top) - box("compose-text").top
+      };
+    });
+    expect(seen).toMatchObject({ countBesideButtons: true, buttonsInOneRow: true });
+    // At least the first line can be seen, and all of the box where Gmail leaves the room.
+    expect(seen.textInView).toBeGreaterThanOrEqual(text);
+  });
+}

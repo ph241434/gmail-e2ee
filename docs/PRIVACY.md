@@ -14,7 +14,7 @@ Last updated: January 1, 2027
 | A second encrypted copy of your private keys, only if you turn on the recovery code | To let you set a new passphrase if you forget yours | In this browser, with your public key and the date. It opens only with the recovery code, and is deleted when you turn recovery off or delete your identity |
 | Your recovery code | To open that copy | Never stored. It is shown once, for you to write down |
 | Your contacts' names, email addresses and public keys, with their verification and history | To encrypt to the right person and check who signed a message | In this browser, unencrypted |
-| Fingerprints (hashes) of encrypted messages you have read | To recognize them if the sender's key is later replaced | In this browser. They contain no message text |
+| Fingerprints (hashes) of encrypted messages you have read | To recognize them if the sender's key is later replaced or expires | In this browser. They contain no message text |
 | Text you write or decrypt | To encrypt it, or to show it to you | Only in memory, while it is on screen |
 
 Someone who can use your computer account may be able to read what is stored unencrypted, including your list of contacts.

@@ -8,6 +8,9 @@ export const MESSAGE_PREFIX = "gmail-e2ee:";
 export const MAX_ARMORED_LENGTH = 5_000_000;
 export const MAX_HINT_LENGTH = 320;
 export const MAX_RECIPIENT_HINTS = 60;
+const MAX_ADDRESS_LENGTH = 254;
+/** One address and nothing else: no name, blank or separator that could hide a second one. */
+const PLAIN_ADDRESS = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 
 /** Frame to page: the frame has loaded and wants its input. */
 export interface ReadyMessage { type: "gmail-e2ee:ready"; frameId: string }
@@ -36,6 +39,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isPlainAddress(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MAX_ADDRESS_LENGTH && PLAIN_ADDRESS.test(value);
+}
+
 /** Validates a message arriving in a frame from the page. Returns undefined for anything unexpected. */
 export function parsePageMessage(data: unknown, frameId: string): PageToFrameMessage | undefined {
   if (!isRecord(data) || data.frameId !== frameId) return undefined;
@@ -46,10 +53,10 @@ export function parsePageMessage(data: unknown, frameId: string): PageToFrameMes
     return { type: data.type, frameId, armored: data.armored, claimedSender };
   }
   if (data.type === "gmail-e2ee:compose") {
-    const recipients = Array.isArray(data.recipients)
-      ? data.recipients.filter((value): value is string => typeof value === "string" && value.length <= MAX_HINT_LENGTH)
-        .slice(0, MAX_RECIPIENT_HINTS)
-      : [];
+    // One bad entry spoils the list: dropping only that one would quietly leave someone out.
+    // An empty list still counts as the page's one suggestion, so it cannot send another later.
+    const recipients = Array.isArray(data.recipients) && data.recipients.every(isPlainAddress)
+      ? data.recipients.slice(0, MAX_RECIPIENT_HINTS) : [];
     return { type: data.type, frameId, recipients };
   }
   if (data.type === "gmail-e2ee:insert-failed") {
