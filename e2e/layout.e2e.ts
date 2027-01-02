@@ -326,6 +326,9 @@ for (const { when, width, height, text } of [
     await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
     const frame = composeFrame(mail);
     await expect(frame.locator("#compose-recipient-count")).toHaveText("2 recipients");
+    // The panel opens small and grows once the page hears its height. Measured before that, the
+    // area below would be made far too large, and then shrink by only a few pixels at a time.
+    await expect.poll(async () => (await iframeBox(mail, "compose")).height).toBeGreaterThan(200);
     await expect.poll(() => mail.evaluate(([width, height]) => {
       const area = document.querySelector<HTMLElement>(".message-area")!;
       const panel = area.querySelector('[data-gmail-e2ee="compose"] iframe')!.getBoundingClientRect();
