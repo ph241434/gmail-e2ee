@@ -2,7 +2,7 @@
 
 Gmail E2EE is a Chrome extension that encrypts the text of an email before Gmail sees it. You do not need any programming tools.
 
-The people and keys in the pictures are made up. Chrome may look slightly different on your computer.
+The people and keys in the pictures are made up, and the numbered arrows show what the text refers to. Chrome may look slightly different on your computer.
 
 ## Before you rely on it
 
@@ -82,7 +82,7 @@ Chrome gives each copy of an extension its own separate storage. A copy you buil
    <img src="images/install/restore-backup.png" alt="The Restore backup setting. 1: the backup file. 2: the passphrase of that backup. 3: the Restore backup button." width="440">
 4. Check that your name, your fingerprint and your contacts are there, and that Gmail opens an encrypted message you received earlier. To see the fingerprint, select **Show fingerprint**.
 
-   <img src="images/install/restored.png" alt="The key manager after restoring. 1: your address under your name. 2: your fingerprint. 3: your contacts, with who is verified." width="440">
+   <img src="images/install/restored.png" alt="The key manager after restoring. 1: your name and address. 2: your fingerprint. 3: your contacts, with who is verified." width="440">
 5. Only then remove the old copy.
 
 Your recovery code does not move either. If you use one, create a new code in the new copy.
