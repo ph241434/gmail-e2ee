@@ -19,6 +19,8 @@ type Block = (frame: HTMLIFrameElement) => void;
 const BLOCKS: Record<string, Block> = {
   "blanked with srcdoc": (frame) => frame.setAttribute("srcdoc", ""),
   "pointed at another page": (frame) => { frame.src = "about:blank"; },
+  // Leaves no trace on the frame's element.
+  "sent to another page through its window": (frame) => { frame.contentWindow!.location.href = "about:blank"; },
   "removed": (frame) => frame.remove()
 };
 
@@ -66,6 +68,17 @@ test("a panel blanked the moment it opens is explained every time, without pilin
     await encryptButton(mail).click();
     await expectEditorBack(mail);
   }
+});
+
+test("a panel replaced by an imitation the moment it starts is noticed too", async ({ context, extensionId }) => {
+  await createIdentity(context, extensionId, "Pavel", ME);
+  const mail = await openMail(context, ME, [ME]);
+  await mail.evaluate(() => window.addEventListener("message", (event) => {
+    if (event.data?.type === "gmail-e2ee:ready") (event.source as Window).location.href = "about:blank";
+  }));
+  await encryptButton(mail).click();
+  await expectEditorBack(mail);
+  await expect(mail.locator(NOTICE)).toContainText("another extension");
 });
 
 test("a panel that never starts gives Gmail's editor back, without taking the cursor", async ({ context, extensionId }) => {

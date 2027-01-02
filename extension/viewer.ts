@@ -8,7 +8,7 @@ import { MessageDecryptionError } from "../src/pgp/message";
 import { ContactStore } from "../src/storage/contactStorage";
 import { element, frameId, onPageMessage, openUnlockWindow, postToPage, reportHeight } from "./frame";
 import { heightForLength } from "./panelHeight";
-import { loadUnlockedIdentity, onContactsChanged, onUnlockedIdentityChanged } from "./session";
+import { EXPIRY_CHECK_MS, loadUnlockedIdentity, onContactsChanged, onUnlockedIdentityChanged } from "./session";
 
 // Reader frame: decrypts one message and shows it. The Gmail page supplies the armored
 // text and the sender address it displays; it never receives anything back but a height.
@@ -25,6 +25,14 @@ let renderCount = 0;
 /** The panel's height while it shows a result. The other states are the same for every message and set their own. */
 let resultHeight: number | undefined;
 const updateHeight = reportHeight(() => resultHeight);
+/** What was saved about contacts when the text on screen was accepted. Absent while no text is shown. */
+let shownUnder: string | undefined;
+
+/** Any change to a contact, or a newly recorded revocation, gives another answer. */
+async function describeContacts(): Promise<string> {
+  const { revisions, revoked } = await contacts.snapshot();
+  return JSON.stringify([[...revisions], [...revoked]]);
+}
 
 function show(state: { status: string; mode: "info" | "ok" | "error"; text?: string; warning?: string; locked?: boolean }): void {
   status.textContent = state.status;
@@ -58,6 +66,7 @@ function explain(error: unknown): string {
 
 async function render(): Promise<void> {
   const current = ++renderCount;
+  shownUnder = undefined;
   if (armored === undefined) return;
   // Clear anything on screen first, so plaintext never outlives a lock or a withdrawn verification.
   show({ status: "Decrypting...", mode: "info" });
@@ -69,9 +78,16 @@ async function render(): Promise<void> {
       show({ status: "Encrypted message. Unlock Gmail E2EE to read it.", mode: "info", locked: true });
       return;
     }
+    const decidedUnder = await describeContacts();
     const signers = await listTrustedSigners(contacts, identity);
     const message = await readMessage({ armored, identity, signers, history: contacts, remember: true });
+    // Read last, from what is saved: the notice that a contact changed can arrive late or not at all.
+    const unchanged = await describeContacts() === decidedUnder;
     if (current !== renderCount) return;
+    if (!unchanged) {
+      void render();
+      return;
+    }
     const emails = message.signers.map((signer) => signer.email);
     // The page's idea of the sender is only a hint; say so when it disagrees with the signature.
     const mismatch = claimedSender && !emails.includes(claimedSender)
@@ -85,6 +101,7 @@ async function render(): Promise<void> {
       mode: message.current ? "ok" : "info",
       text: message.text || "(empty message)", warning: mismatch
     });
+    shownUnder = decidedUnder;
   } catch (error) {
     if (current !== renderCount) return;
     const oldKey = error instanceof MessageDecryptionError && (error.reason === "replaced-key" || error.reason === "outdated-key");
@@ -98,6 +115,17 @@ unlockButton.addEventListener("click", openUnlockWindow);
 onUnlockedIdentityChanged(() => void render());
 // Verifying a contact can make this message readable, and withdrawing it must hide it again.
 onContactsChanged(() => void render());
+
+/** Starts over if the text on screen was accepted under contacts that have changed since, or that cannot be read. */
+async function checkContacts(): Promise<void> {
+  const shown = shownUnder;
+  if (shown === undefined) return;
+  const now = await describeContacts().catch(() => undefined);
+  if (shownUnder === shown && now !== shown) void render();
+}
+setInterval(() => void checkContacts(), EXPIRY_CHECK_MS);
+document.addEventListener("visibilitychange", () => void checkContacts());
+
 onPageMessage((message) => {
   if (message.type !== "gmail-e2ee:show") return;
   armored = message.armored;

@@ -8,6 +8,7 @@ import {
   type Contact,
   type ContactKeyChange
 } from "./contact";
+import type { ContactSnapshots } from "./recipients";
 
 /** "session" is a key that belongs to no saved contact and was verified for this session only. */
 export type SignerKind = "own" | "own-previous" | "contact" | "contact-previous" | "session";
@@ -48,6 +49,12 @@ export function ownSigners(identity: UnlockedIdentity): TrustedSigner[] {
       key: key.toPublic(), fingerprint: normalizeFingerprint(key.getFingerprint()), name, email, kind: "own-previous"
     }))
   ];
+}
+
+/** The user's own keys, without any that is recorded as revoked. */
+export async function trustedOwnSigners(contacts: Pick<ContactSnapshots, "snapshot">, identity: UnlockedIdentity): Promise<TrustedSigner[]> {
+  const { revoked } = await contacts.snapshot();
+  return ownSigners(identity).filter(({ fingerprint }) => !revoked.has(fingerprint));
 }
 
 /**
@@ -100,11 +107,11 @@ async function previousOwner(change: ContactKeyChange): Promise<{ name: string; 
 
 /** Every key the user has reason to accept something from: their own and all saved contacts'. One key can be listed for several people. */
 export async function listTrustedSigners(
-  contacts: { listReadable(): Promise<{ contacts: Contact[] }> },
+  contacts: { listReadable(): Promise<{ contacts: Contact[] }> } & ContactSnapshots,
   identity: UnlockedIdentity
 ): Promise<TrustedSigner[]> {
   const saved = await Promise.all((await contacts.listReadable()).contacts.map(contactSigners));
-  return [...ownSigners(identity), ...saved.flat()];
+  return [...await trustedOwnSigners(contacts, identity), ...saved.flat()];
 }
 
 /** Whom a signer is, for a sentence. */

@@ -45,6 +45,22 @@ async function canRead(mail: Page, key: openpgp.PrivateKey): Promise<boolean> {
   return key.getKeyIDs().some((id) => ids.includes(id.toHex()));
 }
 
+test("one misled click cannot make the user sign an empty message", async ({ context, extensionId }) => {
+  await createIdentity(context, extensionId, "Pavel", ME);
+  const mail = await openMail(context, ME, [ME]);
+  await mail.getByRole("button", { name: "Encrypt with Gmail E2EE" }).click();
+  const frame = composeFrame(mail);
+  await expect(frame.locator("#compose-recipients")).toHaveValue(ME);
+  for (const text of ["", "  \n "]) {
+    await writeMessage(frame, text);
+    await frame.locator("#compose-encrypt").click();
+    await expect(frame.locator("#compose-problems")).toHaveText("Write a message first.");
+    await frame.locator("#compose-recipients").fill(ME);
+    await expect(frame.locator("#compose-encrypt")).toBeEnabled();
+  }
+  expect(await mail.evaluate(() => JSON.stringify((window as unknown as { pageSaw: unknown }).pageSaw))).not.toContain("BEGIN PGP MESSAGE");
+});
+
 test("the page cannot hide a second recipient behind blanks in its suggestion", async ({ context, extensionId }) => {
   const manager = await createIdentity(context, extensionId, "Pavel", ME);
   const bob = await newContact(manager, BOB);

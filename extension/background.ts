@@ -1,7 +1,8 @@
-import { AUTO_LOCK_ALARM, AUTO_LOCK_MINUTES, SESSION_KEY } from "./constants";
+import { AUTO_LOCK_ALARM, AUTO_LOCK_MINUTES, LOCK_GUARD_DONE, LOCK_GUARD_PORT, LOCK_MARK_KEY, SESSION_KEY } from "./constants";
 
 // The background worker never handles keys or plaintext. It keeps session storage closed
-// to content scripts and locks the identity after a fixed time.
+// to content scripts, locks the identity after a fixed time, and finishes a lock for a page
+// that was closed in the middle of one.
 
 // This is Chrome's default, stated explicitly so a future change cannot expose the
 // unlocked key to scripts running in the Gmail page.
@@ -19,4 +20,18 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === AUTO_LOCK_ALARM) void chrome.storage.session.remove(SESSION_KEY);
+});
+
+// A page that changes the passphrase saves the vault and then locks. If it goes away between
+// the two, the connection ends without a word, and the lock is done here. At worst that locks
+// when nothing was saved, which costs the user one more unlock.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== LOCK_GUARD_PORT) return;
+  let done = false;
+  port.onMessage.addListener((message) => { done ||= message === LOCK_GUARD_DONE; });
+  port.onDisconnect.addListener(() => {
+    if (done) return;
+    void chrome.storage.session.set({ [LOCK_MARK_KEY]: crypto.randomUUID() });
+    void chrome.storage.session.remove(SESSION_KEY);
+  });
 });

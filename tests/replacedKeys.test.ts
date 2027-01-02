@@ -212,7 +212,8 @@ describe("a record of an earlier message", () => {
     const broken: MessageHistory = {
       listReadable: () => store.listReadable(),
       rememberVerifiedMessage: async () => { throw new Error("full"); },
-      isVerifiedMessage: async () => { throw new Error("broken"); }
+      isVerifiedMessage: async () => { throw new Error("broken"); },
+      isRevoked: async () => { throw new Error("broken"); }
     };
     await expect(read(armored, { history: broken })).resolves.toMatchObject({ current: true });
     await read(armored);

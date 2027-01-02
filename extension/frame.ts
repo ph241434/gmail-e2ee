@@ -15,6 +15,12 @@ export function postToPage(message: FrameToPageMessage): void {
   for (const origin of PAGE_ORIGINS) window.parent.postMessage(message, origin);
 }
 
+// The page can send this frame elsewhere without touching its `src`, and then show an imitation in
+// its place. The frame's last act is to say so. A tab that is only set aside keeps its frames.
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted) postToPage({ type: "gmail-e2ee:leaving", frameId });
+});
+
 /** Listens for input from the embedding page, ignoring every other sender. */
 export function onPageMessage(handler: (message: PageToFrameMessage) => void): void {
   window.addEventListener("message", (event) => {

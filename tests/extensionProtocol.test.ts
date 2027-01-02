@@ -82,9 +82,10 @@ describe("messages from the page to a frame", () => {
 });
 
 describe("messages from a frame to the page", () => {
-  test("accepts the four known messages", () => {
+  test("accepts the five known messages", () => {
     expect(parseFrameMessage({ type: "gmail-e2ee:ready", frameId: "f1" })).toEqual({ type: "gmail-e2ee:ready", frameId: "f1" });
     expect(parseFrameMessage({ type: "gmail-e2ee:cancel", frameId: "f1", extra: 1 })).toEqual({ type: "gmail-e2ee:cancel", frameId: "f1" });
+    expect(parseFrameMessage({ type: "gmail-e2ee:leaving", frameId: "f1" })).toEqual({ type: "gmail-e2ee:leaving", frameId: "f1" });
     expect(parseFrameMessage({ type: "gmail-e2ee:resize", frameId: "f1", height: 120 })).toEqual({ type: "gmail-e2ee:resize", frameId: "f1", height: 120 });
     expect(parseFrameMessage({ type: "gmail-e2ee:encrypted", frameId: "f1", attempt: 1, armored: CLEAN })).toEqual({ type: "gmail-e2ee:encrypted", frameId: "f1", attempt: 1, armored: CLEAN });
   });

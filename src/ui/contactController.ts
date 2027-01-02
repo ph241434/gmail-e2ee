@@ -2,7 +2,7 @@ import type * as openpgp from "openpgp";
 import { inspectContactKey, isVerifiedContactKey, normalizeContactKey, type Contact } from "../contacts/contact";
 import type { ContactLookup, ContactSnapshots, ReadyRecipient } from "../contacts/recipients";
 import { findReplacedKeyOwners, type MessageHistory } from "../contacts/readMessage";
-import { contactSigners, listTrustedSigners, ownSigners, type TrustedSigner } from "../contacts/signers";
+import { contactSigners, listTrustedSigners, trustedOwnSigners, type TrustedSigner } from "../contacts/signers";
 import type { UnlockedIdentity } from "../pgp/identityVault";
 import { formatFingerprint, inspectPublicKey, type KeyValidity } from "../pgp/keys";
 import { ContactStore, type DamagedContact } from "../storage/contactStorage";
@@ -162,7 +162,7 @@ export class ContactController {
    */
   async expectedSigners(identity: UnlockedIdentity): Promise<TrustedSigner[]> {
     const { contact } = this.views.sender;
-    if (this.isOwnKey("sender")) return ownSigners(identity);
+    if (this.isOwnKey("sender")) return trustedOwnSigners(this.store, identity);
     if (contact) return contactSigners(await this.store.get(contact.id));
     const { senderPublicKey: key, senderFingerprint: fingerprint } = this.session;
     if (!key || !fingerprint) return [];

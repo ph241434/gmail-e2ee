@@ -368,7 +368,10 @@ window.addEventListener("message", (event) => {
   if (event.origin !== EXTENSION_ORIGIN) return;
   const message = parseFrameMessage(event.data);
   const frame = message && frames.get(message.frameId);
-  if (!message || !frame || event.source !== frame.iframe.contentWindow) return;
+  if (!message || !frame) return;
+  // A frame that is leaving is gone by the time this arrives, so its message has no sender any more.
+  const gone = message.type === "gmail-e2ee:leaving" && event.source === null;
+  if (!gone && event.source !== frame.iframe.contentWindow) return;
   switch (message.type) {
     case "gmail-e2ee:ready":
       frame.watch.started();
@@ -380,6 +383,9 @@ window.addEventListener("message", (event) => {
       break;
     case "gmail-e2ee:cancel":
       frame.compose?.close();
+      break;
+    case "gmail-e2ee:leaving":
+      frame.watch.lose("blocked");
       break;
     case "gmail-e2ee:encrypted":
       if (!frame.compose) break;

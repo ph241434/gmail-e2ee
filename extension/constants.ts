@@ -4,6 +4,11 @@ export const SESSION_KEY = "unlockedIdentity";
 /** Key whose value changes each time the user locks, so an unlock that began earlier can tell. */
 export const LOCK_MARK_KEY = "lockMark";
 
+/** Name of the connection a page holds open from saving a change to the vault until everything is locked. */
+export const LOCK_GUARD_PORT = "lock-after-save";
+/** Sent on that connection by a page that is still there when it has finished. */
+export const LOCK_GUARD_DONE = "done";
+
 /** Key whose value changes whenever saved contacts do. It holds a random marker, never contact data. */
 export const CONTACTS_CHANGED_KEY = "contactsChanged";
 

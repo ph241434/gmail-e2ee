@@ -27,7 +27,7 @@ Implemented:
 - a key manager that says what to do next, from the first identity to the first verified contact
 - a Chrome extension with a key manager page, a toolbar popup for unlock and lock, shared lock state, and auto-lock
 - Gmail integration in the extension: an Encrypt button on compose windows, and encrypted messages decrypted in place, with plaintext kept out of the Gmail page, checked by hand in the real Gmail website
-- 326 unit tests, plus 118 browser tests that load the built extension into Chromium
+- 337 unit tests, plus 126 browser tests that load the built extension into Chromium
 
 Not yet implemented:
 - PGP/MIME (subjects, attachments), key discovery (WKD)
@@ -262,7 +262,7 @@ The old RSA prototype's data (`gmail-e2ee` and `gmail-e2ee-contacts` databases) 
 ```text
 extension/
   manifest.json                 permissions, pages, content security policy
-  background.ts                 auto-lock timer; keeps session storage closed to content scripts
+  background.ts                 auto-lock timer; keeps session storage closed to content scripts; finishes an interrupted lock
   session.ts                    unlocked identity shared through chrome.storage.session
   options.html, options.ts      key manager (this app)
   popup.html, popup.ts          lock state, unlock, lock
@@ -305,6 +305,7 @@ src/
 tests/
   contactBackup.test.ts
   contacts.test.ts
+  extensionBoundary.test.ts
   extensionProtocol.test.ts
   extensionSession.test.ts
   gpgInterop.test.ts
@@ -312,6 +313,7 @@ tests/
   identityVault.test.ts
   identityVaultStorage.test.ts
   keySession.test.ts
+  ownRevocations.test.ts
   pgp.test.ts
   recipientsAndSigners.test.ts
   securityRegressions.test.ts

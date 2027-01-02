@@ -1386,6 +1386,15 @@ async function whileUnlocked<T>(work: (identity: UnlockedIdentity) => Promise<T>
       if (!shared) lockHere();
       if (!same) throw new IdentityChangedError();
     }
+    if (source === "vault") {
+      // Another tab of the plain web page can replace the key without this one being told.
+      const saved = await loadIdentityVault();
+      if ((saved as Partial<IdentityVault> | undefined)?.fingerprint !== identity.publicKey.fingerprint) {
+        savedVault = saved;
+        lockHere();
+        throw new IdentityChangedError();
+      }
+    }
     if (session.identity !== identity || (source === "vault" && generation !== started)) throw new IdentityChangedError();
   };
   await assertCurrent();
