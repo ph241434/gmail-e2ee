@@ -2,7 +2,7 @@
 
 Gmail E2EE is a Chrome extension that encrypts the text of an email before Gmail sees it. You do not need any programming tools.
 
-The people and keys in the pictures are made up, and the numbered arrows show what the text refers to. Chrome may look slightly different on your computer.
+The pictures follow a made-up user, John Pork, who writes to his contact Sam Reyes. The numbered arrows show what the text refers to. Chrome may look slightly different on your computer.
 
 ## Before you rely on it
 
